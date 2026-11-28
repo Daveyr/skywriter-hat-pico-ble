@@ -860,6 +860,71 @@ docker run -it --rm \
      opened as W9 in Phase 2 below, with its fix sketch and the
      safe-moment constraint (never edit `ralph.sh` while a loop run
      is live).
+     Update (2026-11-28, hardware round 8 — run by a person on the
+     host; the round's record is `HW_REPORT.md`, findings F29–F31).
+     The marker's three tests all ran, in order:
+     - T1 (F29): with the vendor-canonical disable running
+       (`cal=disable_afa` named on every line), the fresh boot's
+       FIRST data frame still carried `sysinfo=0xA0 clip=1`, and the
+       palm hold produced ZERO frames in the captured window. The
+       code-side calibration ladder is EXHAUSTED — every
+       combination the vendor documents has now been measured
+       failing on this bench — and the damaged-board hypothesis
+       stands, with ONE new code-side lever still untried: the AFE
+       receive gain (P3.33, §3k).
+     - T2 (F30): Outcome B. Three more fresh boots, captured via a
+       NEW method (the monitor restart-loop — see AGENTS.md's new
+       gotcha): every boot's first captured line (uptime 4 s, the
+       monitor reconnecting ~2 s after power-on) shows `frames
+       sensor=1` with `sysinfo=0xA0 clip=1` — the boot frame's own
+       verdict. Eight boots across rounds 6–8, none ever showing
+       the healthy `sysinfo=0x80`.
+     - T3 (F31): PASS — the west zone names itself correctly on all
+       three touch families (tap code=8, doubletap code=3, hold
+       code=13); round 6's west anomaly was finger placement, not
+       hardware. The touch channel and all five electrodes are
+       demonstrably healthy — the fault is confined to the position
+       channel (PositionValid never set in any frame on any build)
+       and the Clipping bit. Incidental: the round's west testing
+       produced exactly ONE `other` frame (all-zero snapshot, full
+       26-byte read) — a data point for the P4.1 framing question,
+       not a new fault.
+     What the round opened next (the human's own hypotheses,
+     verified against the vendor documentation BEFORE being
+     accepted into the ledger — the F-numbering and detail live in
+     the round's report):
+     - The sensor's receive gain IS runtime-settable (verified in
+       the text-extractable chip datasheet: each of the five
+       receive channels is signal-matching offset → programmable
+       gain amplifier → dedicated ADC; Set_Runtime_Parameter
+       carries an AFE category; Microchip's Aurea tool exists for
+       AFE parameterisation). Neither driver has EVER set gain —
+       both send the identical four-command bring-up — so the
+       sensor runs factory AFE defaults everywhere. A
+       gain-reduction experiment is the strongest remaining
+       code-side lever: opened as P3.33 (§3k).
+     - The datasheet also records that the sensor auto-hops its
+       transmit carrier over 44–115 kHz, choosing the quietest
+       frequency — so the "Bluetooth GHz aliasing" idea is
+       physically dead; the radio's only plausible path is
+       conducted noise on the 3V3 rail, which the round's first
+       next-step test (bench 3.3 V supply for the sensor, common
+       ground) isolates for FREE with no code change. The BLE-off
+       serial-only build is CONDITIONAL on that test showing a
+       change (clear clip on bench supply → the rail is the story
+       and the BLE-off build names the culprit, radio vs Pico
+       regulator; no change → rail AND radio eliminated together
+       and the build is unnecessary).
+     - The transfer (TS) line hypothesis is REFUTED by existing
+       counters (ts_low=1 per boot, ~40 across a whole palm
+       descent; the line idles as an input between frames) — no
+       test warranted, no item opened.
+     The one observation every hypothesis must survive: the
+     2026-11-24 boot's ~4 minutes of working position on this same
+     bench with the radio running — so the fault, if real, is
+     marginal or intermittent, not absolute. Every next test is
+     judged over multiple boots, and any live clip=0 is followed
+     immediately by a hover for position on that boot.
 - **Script invocation**: run the scripts as `bash ralph.sh` /
   `bash run_tests.sh` — their executable bit could not be set in this
   environment (`chmod` is blocked); run `chmod +x ralph.sh run_tests.sh`
@@ -1033,6 +1098,65 @@ round's `HW_REPORT.md` F25–F28)
 
 - [x] P3.32 → done, moved to the Done section below (the
       vendor-canonical 0x3F rung as a flashable build).
+
+### 3k — Receive-gain items (opened 2026-11-28 from hardware round
+8's ladder-exhausted verdict and the human's bench hypotheses; see
+the status snapshot's round-8 update and the round's
+`HW_REPORT.md` F29–F31)
+
+- [ ] P3.33 **The AFE gain-reduction experiment build.** Verified
+      before accepting the item (2026-11-28): each of the sensor's
+      five receive channels is signal-matching offset → programmable
+      gain amplifier → dedicated ADC (`datasheets/Datasheet.pdf`
+      §4.4 "Receive (Rx) Channels" — text-extractable, unlike the
+      DRM-locked Interface.pdf), and Set_Runtime_Parameter carries
+      an Analog Front End (AFE) category (public DS40001718E §4.4.3;
+      the vendor's own Aurea GUI exposes AFE parameterisation).
+      Neither driver has ever set gain — both send the identical
+      four-command bring-up — so the sensor runs factory AFE
+      defaults on every platform. The Clipping bit means the ADCs'
+      input is out of range; lowering the receive gain is the
+      vendor-designed remedy for exactly that symptom, and it is the
+      strongest remaining code-side lever after rounds 6–8
+      eliminated the whole calibration ladder. What to land, in the
+      P3.31/P3.32 pattern:
+      - FIRST extract the AFE category's exact runtime parameter
+        IDs, their default values and the documented gain-step
+        options from the PUBLIC interface guide
+        (ww1.microchip.com/.../40001718E.pdf — the repo's own
+        Interface.pdf is DRM-encrypted and resists pdftotext; the
+        chip datasheet IS extractable and cross-checks the
+        mechanism). Record them in the sketch comment and
+        `specs/ble_hid.md` §6 BEFORE writing any payload — no
+        guessed IDs.
+      - A compile-time experiment knob (e.g.
+        SKYWRITER_AFE_GAIN_LOW=1) sending the AFE parameter
+        command with a reduced gain step, OFF by default,
+        behaviour unchanged for existing builds; the serial console
+        names the variant (an `afe=` token on the sensor_ok line
+        AND every health line — the same anti-mistake pattern as
+        `cal=`), combined with `SKYWRITER_EVENT_TRACE=1` for the
+        per-event evidence.
+      - flash.sh forwards the knob through the SAME single
+        `compiler.cpp.extra_flags` value (never
+        `build.extra_flags` — the poisoned-core-cache gotcha);
+        `run_tests.sh` compiles the variant so its `#if` branch is
+        never dead code; source-level tests pin the payload bytes,
+        the variant token and the knob precedence, verified red
+        first.
+      - NEVER use the Make Persistent command (0xFF00 "Store RTPs
+        for AFE", DS40001718E Table A-2): everything stays
+        runtime-only so a power cycle returns the sensor to its
+        factory defaults. No persistent writes to the sensor, ever.
+      - Hardware judgement (the next round after the free bench
+        tests): PASS = a live frame shows clip=0 AND position events
+        appear (`events pos` + `hid pointer` climbing together).
+        The health line's `clip=` bit is the calibration instrument:
+        if one gain step does not clear it, the follow-on is the
+        next step down the vendor's documented gain ladder (the
+        options extracted in the first bullet), one variable at a
+        time. Judged over MULTIPLE boots — the 2026-11-24 working
+        window means a marginal fault can pass on some boots.
 
 ## Phase 4 — Outer hardware loop (host-side; container cannot verify)
 
@@ -1220,6 +1344,41 @@ item names what needs the Pico W plugged in.
       small-fingertip rerun); still clip=1 after 0x3F → the code-side
       ladder is EXHAUSTED and the damaged-board hypothesis stands with
       the Pi cross-check as the only discriminator left.
+      Acceptance round update (2026-11-28, hardware round 8 —
+      findings F29–F31, the round's `HW_REPORT.md` held the
+      captures): the P3.32 0x3F rung RAN and FAILED (F29) — the
+      calibration ladder is exhausted in full, and hypothesis (h)'s
+      runtime-configuration branch is dead (the bring-up's four
+      commands are all now measured; every calibration combination
+      fails). T2 repeated Outcome B over three more fresh boots
+      (F30 — eight boots across rounds 6–8, no clean `0x80` ever),
+      and T3 PASSED (F31 — the west zone healthy on all three
+      families; the touch channel and all five electrodes PROVEN
+      GOOD, so the fault is confined to the position channel and
+      the Clipping bit). The damaged board remains the standing
+      explanation, but the round added its first ELECTRICAL
+      hypotheses, cost-ordered in the report's next steps:
+      (i) conducted rail noise — FREE to test with a bench 3.3 V
+      supply for the sensor (common ground, only VCC moved; a
+      multimeter's 3.3 V reading proves nothing about noise), with
+      the BLE-off serial-only build CONDITIONAL on that test
+      showing a change (clear clip on bench supply → the rail is
+      the story and the BLE-off build names the culprit radio vs
+      Pico regulator; no change → rail and radio eliminated
+      TOGETHER and the build unnecessary — the sensor auto-hops its
+      transmit carrier over 44–115 kHz, so radio aliasing is
+      physically dead and the rail is the radio's only path);
+      (ii) the transfer (TS) line — REFUTED by the counters
+      (ts_low=1 per boot; the line idles between frames), no test
+      warranted; (iii) the AFE receive gain — the one remaining
+      code-side lever, never set by either driver (the sensor runs
+      factory AFE defaults everywhere), opened as P3.33 (§3k) and
+      landed by the next inner-loop run. Every test is judged over
+      MULTIPLE boots (the 2026-11-24 working window means the true
+      fault, if real, is marginal or intermittent), and any live
+      clip=0 is followed immediately by a hover for position on
+      that boot. The F24 Raspberry Pi cross-check remains the
+      endgame discriminator.
       Reported symptoms (session 1, Linux/BlueZ laptop): the cursor jumps or
       teleports; it moves the wrong way or along the wrong axis; keyboard and
       media keys fire. Clicks and scrolling were not listed as symptoms. The
