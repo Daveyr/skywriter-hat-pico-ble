@@ -957,6 +957,61 @@ docker run -it --rm \
      touch electrodes proven healthy, increasingly resembles a
      fault inside the sensor's own front end or its stored
      parameters — the Pi test convicts or acquits.
+      Update (2026-11-30, loop iteration after HW_REPORT.md rounds 8+9 —
+      code commit `0226fb2`): the file is consumed and removed (PROMPT.md
+      protocol — its measured facts were already recorded in the entries
+      above by the hardware rounds; this entry is the loop's answer).
+      The report's two code-side asks both landed in the same change:
+      - **P3.33 — the AFE (Analog Front End) receive-level experiment
+        build — DONE** (see its Done entry for the details and the
+        red→green test evidence). The extraction was done first-hand
+        against the vendor's PUBLIC interface guide (DS40001718E,
+        downloaded and decoded in this container — the repo's own
+        Interface.pdf is DRM-locked): the AFE category's runtime knobs
+        are the five per-electrode SIGNAL-MATCHING parameters afeRxAtt
+        (IDs 0x50–0x54, one 8-bit value each); there is NO separate
+        "gain" parameter and NO documented factory defaults, so the
+        experiment build MEASURES the board's current values first
+        (Request_Message read-backs → the `SKYSTATE afe_rxatt` baseline
+        line — itself evidence for the damaged-stored-parameters
+        hypothesis) before writing the knob's value to all five
+        electrodes. Runtime-only: the Make Persistent command (0xFF00)
+        is never sent. The knob is VALUE-selectable
+        (`SKYWRITER_AFE_RXATT=<0..255>`, validated by flash.sh) because
+        the vendor documents no gain-step ladder either — the 8-bit
+        range itself is the ladder, and the health line's `clip=` bit
+        is the instrument.
+      - **`examples/sysinfo_test.py`** — the Raspberry Pi cross-check
+        instrument the report's next-steps asked for (H4, the ACTIVE
+        test): prints `skywriter.sysinfo` with the noise/clipping bits
+        decoded per event on the sensor's native platform, with the
+        report's honest warnings built into its banner (values update
+        only when frames arrive — exercise the sensor while it runs;
+        never `firmware/update.py`). 3 source pins keep it that way.
+      - One DISCOVERY from the same document extraction, recorded in
+        the sketch comment and opened as P3.34 (§3l): the leading
+        `0x10` byte both drivers have been calling a "control write" is
+        the message frame's own SIZE byte (0x10 = 16 bytes; the
+        vendor's Request_Message examples open with 0x0C = 12, their
+        own length). The wire bytes were always correct — only the
+        label was wrong. The sketch's inline comment is corrected
+        already; P3.34 carries the remaining naming/prose tidy-up.
+      - Environment note for the harness: this session's container
+        lacked the host C++ compiler for the replay adapter and needed
+        `pip install --user --break-system-packages ziglang` (the
+        fallback `tests/adapters_cpp.py`'s own docstring documents);
+        fresh containers may need it again. 173 pytest tests;
+        `bash run_tests.sh` green 4/4; all five Pico W builds compile
+        (default + three calibration variants + the new AFE rung, all
+        at 22 % flash / 34 % RAM; binary-verified: the default build
+        contains ZERO AFE code and names itself `afe=factory`, the
+        experiment build carries the read-back line and names its
+        rung). The remaining open items after this iteration: W9 (the
+        loop-harness overlap guard, the first open SOFTWARE item — its
+        `ralph.sh` part is operator work and can never be landed from
+        inside a live run) and the Phase-4 hardware items, so this
+        iteration writes the `READY_FOR_HW` marker with the AFE
+        experiment and the Pi cross-check as the next round's tests.
 - **Script invocation**: run the scripts as `bash ralph.sh` /
   `bash run_tests.sh` — their executable bit could not be set in this
   environment (`chmod` is blocked); run `chmod +x ralph.sh run_tests.sh`
@@ -1136,59 +1191,45 @@ round's `HW_REPORT.md` F25–F28)
 the status snapshot's round-8 update and the round's
 `HW_REPORT.md` F29–F31)
 
-- [ ] P3.33 **The AFE gain-reduction experiment build.** Verified
-      before accepting the item (2026-11-28): each of the sensor's
-      five receive channels is signal-matching offset → programmable
-      gain amplifier → dedicated ADC (`datasheets/Datasheet.pdf`
-      §4.4 "Receive (Rx) Channels" — text-extractable, unlike the
-      DRM-locked Interface.pdf), and Set_Runtime_Parameter carries
-      an Analog Front End (AFE) category (public DS40001718E §4.4.3;
-      the vendor's own Aurea GUI exposes AFE parameterisation).
-      Neither driver has ever set gain — both send the identical
-      four-command bring-up — so the sensor runs factory AFE
-      defaults on every platform. The Clipping bit means the ADCs'
-      input is out of range; lowering the receive gain is the
-      vendor-designed remedy for exactly that symptom, and it is the
-      strongest remaining code-side lever after rounds 6–8
-      eliminated the whole calibration ladder. What to land, in the
-      P3.31/P3.32 pattern:
-      - FIRST extract the AFE category's exact runtime parameter
-        IDs, their default values and the documented gain-step
-        options from the PUBLIC interface guide
-        (ww1.microchip.com/.../40001718E.pdf — the repo's own
-        Interface.pdf is DRM-encrypted and resists pdftotext; the
-        chip datasheet IS extractable and cross-checks the
-        mechanism). Record them in the sketch comment and
-        `specs/ble_hid.md` §6 BEFORE writing any payload — no
-        guessed IDs.
-      - A compile-time experiment knob (e.g.
-        SKYWRITER_AFE_GAIN_LOW=1) sending the AFE parameter
-        command with a reduced gain step, OFF by default,
-        behaviour unchanged for existing builds; the serial console
-        names the variant (an `afe=` token on the sensor_ok line
-        AND every health line — the same anti-mistake pattern as
-        `cal=`), combined with `SKYWRITER_EVENT_TRACE=1` for the
-        per-event evidence.
-      - flash.sh forwards the knob through the SAME single
-        `compiler.cpp.extra_flags` value (never
-        `build.extra_flags` — the poisoned-core-cache gotcha);
-        `run_tests.sh` compiles the variant so its `#if` branch is
-        never dead code; source-level tests pin the payload bytes,
-        the variant token and the knob precedence, verified red
-        first.
-      - NEVER use the Make Persistent command (0xFF00 "Store RTPs
-        for AFE", DS40001718E Table A-2): everything stays
-        runtime-only so a power cycle returns the sensor to its
-        factory defaults. No persistent writes to the sensor, ever.
-      - Hardware judgement (the next round after the free bench
-        tests): PASS = a live frame shows clip=0 AND position events
-        appear (`events pos` + `hid pointer` climbing together).
-        The health line's `clip=` bit is the calibration instrument:
-        if one gain step does not clear it, the follow-on is the
-        next step down the vendor's documented gain ladder (the
-        options extracted in the first bullet), one variable at a
-        time. Judged over MULTIPLE boots — the 2026-11-24 working
-        window means a marginal fault can pass on some boots.
+- [x] P3.33 → done, moved to the Done section below (commit `0226fb2`).
+      The item's premise was refined by its own first-bullet extraction
+      (recorded in the Done entry): the public interface guide's AFE
+      category exposes no separate "gain" parameter and no documented
+      gain-step ladder — the receive-level knobs ARE the five
+      per-electrode signal-matching values (afeRxAtt, IDs 0x50–0x54,
+      8-bit), with no factory defaults documented anywhere, so the
+      landed experiment MEASURES the board's current values first and
+      its knob is VALUE-selectable (`SKYWRITER_AFE_RXATT=<0..255>`)
+      rather than a fixed "reduced step".
+
+### 3l — Framing-label items (opened 2026-11-30 by the P3.33 document
+extraction; see the status snapshot's 2026-11-30 loop-iteration update)
+
+- [ ] P3.34 **Comments-only: the "0x10 control write" label is the
+      message frame's own Size byte.** Discovered while extracting the
+      AFE facts from the vendor's public interface guide
+      (DS40001718E): every Set_Runtime_Parameter example in the
+      vendor's own Appendix A opens with 0x10 = the frame's LENGTH
+      (16 bytes), and every Request_Message example opens with 0x0C =
+      its length (12 bytes) — the first byte of every sensor message
+      frame is its own Size byte, exactly as the frame-format tables
+      describe it. The WIRE BYTES both drivers send were always
+      correct; only the LABEL is wrong, and it misleads (a reader
+      assumes a command byte, then cannot see why the AFE read-back
+      opens with 0x0C). The sketch's inline comment at
+      `Wire.write(SW_CONTROL_WRITE)` is corrected already (P3.33's
+      commit); what remains:
+      - the sketch constant's NAME (`SW_CONTROL_WRITE`) and the
+        "0x10 control write" phrasing in the sketch header comment and
+        `tests/test_firmware_sketch.py`'s docstrings/prose;
+      - the Python driver's four `write_i2c_block_data(SW_ADDR, 0x10,
+        …)` calls in `library/skywriter/__init__.py` carry the bare
+        literal with no explanation — give them the same
+        size-byte comment;
+      - behaviour UNCHANGED everywhere (comments and identifier names
+        only — the value 0x10 keeps flowing to the bus byte-for-byte),
+        tests updated with the corrected prose, `bash run_tests.sh`
+        green.
 
 ## Phase 4 — Outer hardware loop (host-side; container cannot verify)
 
@@ -1759,6 +1800,92 @@ of them is a checkbox the loop can pick up:
 
 ## Done
 
+- P3.33 — the AFE (Analog Front End) receive-level experiment build
+  (code commit `0226fb2`; this ledger commit follows). In plain
+  language: after hardware rounds 6–9 eliminated, with measurements,
+  every other explanation for the sensor's permanent receiver overload
+  (the Clipping health bit set from the first frame of every boot) —
+  supply, mounting, baseline drift, all four vendor calibration
+  combinations, the transfer line, radio coupling, the power rail —
+  this landed the one software lever nobody had ever touched: the
+  sensor's five per-electrode receive-level settings. Those settings'
+  exact identities were EXTRACTED from the vendor's public interface
+  guide before any code was written (the item's own first rule), and
+  the extraction refined the item's premise honestly: the guide's AFE
+  category has no separate "gain" parameter and no documented
+  gain-step ladder — the receive-level knobs ARE the five
+  signal-matching parameters afeRxAtt (runtime parameter IDs 0x50–0x54,
+  South/West/North/East/Center, one 8-bit value each, "used to adjust
+  the Rx signal level at the sampling point"), and NO factory default
+  values are documented anywhere public (the guide's Appendix A
+  examples S=0x98 W=0x96 N=0x98 E=0x91 C=0xD9 are explicitly "just
+  examples" of another electrode design). What landed:
+  - **The knob is VALUE-selectable**: `SKYWRITER_AFE_RXATT=<0..255>`
+    (default OFF — the default build sends no AFE command at all,
+    binary-verified: zero AFE strings in it, and it names itself
+    `afe=factory` on the serial lines). Because the vendor documents
+    no ladder, the 8-bit range itself is the ladder — the hardware
+    loop walks it value by value off ONE build instead of a code
+    change per rung.
+  - **The baseline is MEASURED, not assumed**: with the knob set, the
+    configuration sequence reads the board's five CURRENT
+    signal-matching values back first (Request_Message 0x06 asking
+    for the 0xA2 message with the RTP ID as Param — Table A-1's own
+    fixed AFERXATT_* request commands) and prints them as the
+    `SKYSTATE afe_rxatt s=.. w=.. n=.. e=.. c=..` line. That line is
+    itself evidence: insane stored values would explain a railed
+    front end, sane ones point at the hardware. A silent sensor
+    prints `none` per electrode — evidence, never a configuration
+    failure (the writes are gated by their own acknowledges).
+  - **The writes go through the standard machinery**: five
+    Set_Runtime_Parameter commands after the four standard ones, each
+    acknowledged by System_Status; a failed write fails the attempt
+    with the extended command index 4..8 and the P3.26 whole-sequence
+    retry covers it. One value applied to all five electrodes keeps
+    the experiment ONE variable (the vendor's own Appendix A presents
+    the five writes together); the honest cost note (touch is proven
+    healthy and its value changes too; a power cycle restores
+    everything) is in the sketch comment.
+  - **Never persistent**: the vendor's Make Persistent command (0xFF00
+    "Store RTPs for AFE") is documented and PROHIBITED — everything is
+    runtime-only, so a power cycle returns the sensor to its stored
+    values. Pinned by a test: no 0xFF byte may appear anywhere in the
+    sketch's executable code.
+  - **The serial evidence names the rung**: `afe=rxatt0xNN` (the
+    applied value, zero-padded hex) on BOTH the `sensor_ok` boot line
+    and every health line; flash.sh validates the decimal 0..255 range
+    and aborts on a bad value rather than silently mis-building;
+    run_tests.sh compiles the variant (with the acceptance trace — the
+    exact build the next round flashes) so the `#if` region is never
+    dead code.
+  - **Direction honesty recorded**: the parameter NAME says
+    attenuation (higher value = more attenuation = lower level — the
+    direction that relieves clipping) but neither public document
+    states the transfer function, so the round walks the value axis
+    either way, with the health line's `clip=` bit as the instrument.
+  - The same extraction settled a framing truth (opened as P3.34): the
+    leading `0x10` byte both drivers have called a "control write" is
+    the message frame's own SIZE byte (the vendor's request examples
+    open with 0x0C = their own length) — the AFE read-back depends on
+    exactly that rule.
+  - Test-first discipline held: 13 new tests (12 in
+    tests/test_firmware_sketch.py + 3 in the new
+    tests/test_examples_sysinfo_script.py, one overlapping trivially
+    green) verified FAILING against the pre-change code first, then
+    green. 173 pytest tests; `bash run_tests.sh` green 4/4; all five
+    Pico W builds compile at 22 % flash / 34 % RAM (unchanged).
+  - On hardware (the next round, in the marker's list): flash
+    `SKYWRITER_EVENT_TRACE=1 SKYWRITER_AFE_RXATT=<n>
+    ./pico-arduino/flash.sh pico-arduino/SkywriterController`,
+    forget + re-pair on the laptop (the standing reflash caveat),
+    confirm `afe=rxatt0x<n>` on the boot line, READ the `afe_rxatt`
+    baseline line, then palm-hover. PASS = a live frame shows
+    `clip=0` AND position events appear (`events pos` + `hid
+    pointer` climbing together); FAIL = `clip=1` still set → step the
+    value (the read-back line guides the direction) and re-judge over
+    MULTIPLE boots. The Raspberry Pi cross-check (H4, the ACTIVE
+    hardware test) runs in parallel — its instrument
+    `examples/sysinfo_test.py` landed with this change.
 - P3.32 — the experiment ladder's third rung exists as a flashable
   build: the vendor's own canonical disable (code commit `7196712`;
   this ledger commit follows). In plain language: hardware round 7
