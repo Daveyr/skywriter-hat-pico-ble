@@ -53,6 +53,21 @@ variants, OFF by default, named on the serial console (`cal=` on the
 sensor_ok and health lines) so a capture can never mistake the
 experiment build for the default.
 
+The P3.33 pins carry the AFE (Analog Front End) signal-matching
+experiment — the last code-side lever after hardware rounds 6–9
+eliminated supply, mounting, baseline drift, every calibration
+combination, the transfer line, radio coupling and the power rail as
+causes of the boot-time receiver saturation (the sensor's Clipping
+health bit). The payload is built from IDs EXTRACTED from the vendor's
+public interface guide (DS40001718E §4.4.3: afeRxAtt_S/W/N/E/C, runtime
+parameter IDs 0x50..0x54, one 8-bit value per electrode), never guessed;
+no factory default values are documented anywhere public, so the
+experiment build READS the board's current values back first
+(Request_Message 0x06 → the `SKYSTATE afe_rxatt` baseline line) before
+writing the knob's value to all five electrodes; the Make Persistent
+command (0xFF00) is documented by the vendor and PROHIBITED here —
+runtime-only, a power cycle restores the stored values.
+
 Radio/GATT/RF truth is the Phase-4 hardware probes; these source-level pins
 only make a software regression (e.g. a reintroduced second `begin()`) fail
 `bash run_tests.sh` immediately.
@@ -1289,3 +1304,270 @@ def test_calibration_comment_records_the_hardware_rung_verdicts():
     src = sketch_source()
     for token in ("F25", "ELIMINATED", "0x3F", "Appendix A"):
         assert token in src, f"missing round-7 verdict token {token!r}"
+
+
+# ------------------------- P3.33: the AFE signal-matching experiment -------
+# (Hardware rounds 8–9, findings F29–F33: the calibration ladder is
+# EXHAUSTED — every vendor combination failed — supply, mounting, the
+# transfer line, radio coupling and now the power rail are all eliminated,
+# and the touch channel is PROVEN healthy, so the fault is confined to the
+# position channel and the Clipping bit. The one remaining code-side lever
+# is the sensor's receive level: each of the five receive channels is
+# signal-matching offset → programmable gain amplifier → dedicated ADC
+# (chip datasheet §4.4), and the vendor's PUBLIC interface guide
+# DS40001718E exposes exactly that level as five per-electrode
+# SIGNAL-MATCHING parameters — afeRxAtt_S/W/N/E/C, runtime parameter IDs
+# 0x50..0x54, one 8-bit value each, "used to adjust the Rx signal level at
+# the sampling point". Neither driver has EVER set them: the sensor runs
+# its stored values everywhere. No factory defaults are documented — the
+# Appendix A worked examples (S=0x98 W=0x96 N=0x98 E=0x91 C=0xD9) are
+# explicitly "just examples" for another electrode design — so the
+# experiment build MEASURES the board's current values first via
+# Request_Message (Table A-1's fixed AFERXATT_* read commands) and prints
+# them as the `SKYSTATE afe_rxatt` baseline line, THEN writes the knob's
+# value to all five electrodes. Runtime-only on purpose: the Make
+# Persistent command (0xFF00 "Store RTPs for AFE") is documented and
+# NEVER used — a power cycle restores the stored values.)
+
+
+def _afe_regions(src):
+    """Line-index ranges of the `#if SKYWRITER_AFE_RXATT >= 0` regions.
+    The experiment code (arrays, read-back, write stage) must live ONLY
+    inside them, so the default build compiles none of it."""
+    regions, start, depth = [], None, 0
+    for idx, line in enumerate(src.splitlines()):
+        s = line.strip()
+        if start is None:
+            if s == "#if SKYWRITER_AFE_RXATT >= 0":
+                start, depth = idx, 0
+            continue
+        if s.startswith("#if"):
+            depth += 1
+        elif s.startswith("#endif"):
+            if depth == 0:
+                regions.append((start, idx))
+                start = None
+            else:
+                depth -= 1
+    assert regions, (
+        "the sketch must gate the AFE experiment behind "
+        "`#if SKYWRITER_AFE_RXATT >= 0` (OFF by default)")
+    return regions
+
+
+def test_afe_comment_records_the_extracted_vendor_facts():
+    """P3.33's own first rule, enforced: the AFE payload's parameter IDs are
+    EXTRACTED from the vendor's public interface guide (DS40001718E
+    §4.4.3) and the extraction is recorded in the sketch comment BEFORE
+    any payload — including the honest gaps: NO factory default values
+    are documented anywhere public (Appendix A's values are "just
+    examples" of another electrode design, hence the read-back), and the
+    Make Persistent command (0xFF00) is documented by the vendor and
+    prohibited here."""
+    src = sketch_source()
+    for token in ("DS40001718", "§4.4.3", "afeRxAtt_S", "0x50", "0x54",
+                  "0x98", "0xD9", "just examples", "factory default",
+                  "Request_Message", "0xFF00", "Make Persistent"):
+        assert token in src, f"missing extracted-fact token {token!r}"
+
+
+def test_afe_experiment_code_lives_only_inside_the_gated_regions():
+    """The experiment is compile-time gated OFF: the default build sends NO
+    AFE command at all (behaviour byte-for-byte unchanged), so every AFE
+    write/read symbol must sit inside a `#if SKYWRITER_AFE_RXATT >= 0`
+    region. The knob defaults to -1 (off) via an #ifndef fallback the
+    build flags can override."""
+    src = sketch_source()
+    ifndef_at = src.index("#ifndef SKYWRITER_AFE_RXATT")
+    define_at = src.index("#define SKYWRITER_AFE_RXATT -1")
+    assert ifndef_at < define_at, (
+        "SKYWRITER_AFE_RXATT must default to -1 (off) through an #ifndef "
+        "fallback the build flags can override")
+    regions = _afe_regions(src)
+    for symbol in ("RUNTIME_AFE_RXATT_S[", "sensor_request_runtime_parameter",
+                   "afe_read_and_report", "afe_write_stage"):
+        seen = False
+        for i, line in enumerate(src.splitlines()):
+            if symbol in line.split("//")[0]:
+                seen = True
+                assert any(a <= i <= b for a, b in regions), (
+                    f"{symbol!r} must live inside a gated region — the "
+                    "default build must not compile any AFE code")
+        assert seen, f"{symbol!r} not found in the sketch at all"
+
+
+def test_afe_write_payloads_pin_the_documented_ids_and_layout():
+    """The five AFE write payloads follow the vendor's own Appendix A
+    (Table A-2) frame layout byte-for-byte with the knob's value in
+    Argument0: the SAME 15-byte Set_Runtime_Parameter payload shape as
+    the four standard commands, runtime parameter IDs 0x50 (South),
+    0x51 (West), 0x52 (North), 0x53 (East), 0x54 (Center), Argument0
+    low byte = the knob value, Argument1 = 0 ("not used"). No guessed
+    IDs can survive this pin."""
+    src = sketch_source()
+    for suffix, rtp in (("S", "0x50"), ("W", "0x51"), ("N", "0x52"),
+                        ("E", "0x53"), ("C", "0x54")):
+        assert (f"RUNTIME_AFE_RXATT_{suffix}"
+                "[SW_SET_RUNTIME_PAYLOAD_SIZE]") in src, (
+            f"missing the {suffix} electrode's AFE payload array")
+        block = ("0x00, 0x00, 0xA2,   " + rtp + ", 0x00,   0x00, 0x00,\n"
+                 "  (unsigned char)SKYWRITER_AFE_RXATT, 0x00, 0x00, 0x00,\n"
+                 "  0x00, 0x00, 0x00, 0x00")
+        assert block in src, (
+            f"the {suffix} payload must be the documented frame layout "
+            "with the knob value in Argument0:\n" + block)
+
+
+def test_afe_readback_pins_the_request_message_frame():
+    """The baseline evidence: Request_Message (0x06) asking for the
+    Set_Runtime_Parameter message with the RTP ID as Param — Table A-1's
+    fixed AFERXATT_* request commands. The 12-byte frame's first byte
+    0x0C IS the frame's own Size byte (the same rule as the 0x10 that
+    opens every Set_Runtime_Parameter frame — the byte both drivers
+    have been calling a "control write" is the message length). The
+    reply is parsed as a Set_Runtime_Parameter frame identifying the
+    SAME RTP ID, Argument0's low byte = the current value; the transfer
+    (TS) line is released with its pull-up restored on every path
+    (P3.23's rule). A missing reply is EVIDENCE (`none` on the
+    `SKYSTATE afe_rxatt` line), never a configuration failure."""
+    body = function_body("sensor_request_runtime_parameter")
+    assert "Wire.write(0x0C)" in body, (
+        "the request frame opens with its own Size byte (0x0C = 12)")
+    assert "Wire.write(SW_REQUEST_MSG)" in body, (
+        "Request_Message is message ID 0x06 (the driver's own constant)")
+    assert "Wire.write(SW_SET_RUNTIME)" in body, (
+        "MessageID 0xA2 asks for the Set_Runtime_Parameter message back")
+    assert "ident == SW_SET_RUNTIME" in body, (
+        "the reply must identify as a Set_Runtime_Parameter frame")
+    assert "id_lo == rtp_id" in body, (
+        "the reply must carry the SAME runtime parameter ID")
+    assert "pinMode(SKYWRITER_PIN_TS, INPUT_PULLUP)" in body, (
+        "the transfer line releases with its pull-up restored (P3.23)")
+    report = function_body("afe_read_and_report")
+    assert '"SKYSTATE afe_rxatt"' in report, (
+        "the read-back prints its own SKYSTATE evidence line")
+    assert '"none"' in report, (
+        "a sensor that stays silent is reported as none — evidence, "
+        "not a configuration failure")
+
+
+def test_afe_variant_named_on_the_serial_evidence():
+    """The P3.31 anti-mistake pattern, applied to the AFE experiment: the
+    `afe=` token on BOTH the `SKYSTATE sensor_ok` boot line and the
+    repeating health line names what this build does to the sensor's
+    receive level — `factory` (no AFE writes; the sensor keeps its
+    stored values) on the default build, `rxatt0xNN` (the applied value,
+    zero-padded hex) on the experiment build — so a capture can never
+    mistake one for the other, even when the monitor attaches late."""
+    src = sketch_source()
+    body = function_body("print_afe_variant_token")
+    assert '" afe="' in body, "the token helper prints the afe= field"
+    assert '"factory"' in body, "the default build names itself factory"
+    assert '"rxatt0x"' in body, (
+        "the experiment names the applied value (zero-padded hex)")
+    ok_body = function_body("sensor_config_report_success")
+    assert "print_afe_variant_token" in ok_body, (
+        "the sensor_ok boot line must carry the afe= token")
+    health = function_body("print_health_status")
+    assert "print_afe_variant_token" in health, (
+        "the health line must carry the afe= token (late monitors)")
+    # The token sits right after cal= and before the read counters — the
+    # configuration fields it explains, keeping the existing cal= pin's
+    # ordering intact.
+    cal_at = health.index('" cal="')
+    afe_at = health.index("print_afe_variant_token")
+    polls_at = health.index('" polls="')
+    assert cal_at < afe_at < polls_at, (
+        "afe= belongs after cal= and before the read counters")
+
+
+def test_afe_stage_is_acked_and_integrated_with_the_retry():
+    """The five AFE writes go through the SAME sender as the four standard
+    commands — each waits for its System_Status acknowledge — and run
+    INSIDE the configuration attempt, reads before writes (baseline
+    evidence first), so a failed write fails the attempt with an
+    EXTENDED command index (4..8) and the P3.26 whole-sequence retry
+    covers it like any other command."""
+    stage = function_body("afe_write_stage")
+    assert "sensor_send_runtime_command" in stage, (
+        "every AFE write must wait for its System_Status acknowledge")
+    assert "4 + i" in stage, (
+        "a failed AFE write reports an EXTENDED command index so the "
+        "retry machinery names it")
+    attempt = function_body("configure_sensor_attempt")
+    assert "afe_read_and_report" in attempt and "afe_write_stage" in attempt
+    assert (attempt.index("afe_read_and_report")
+            < attempt.index("afe_write_stage")), (
+        "the reads run BEFORE the writes — the baseline evidence first")
+
+
+def test_flash_script_forwards_the_numeric_afe_knob():
+    """flash.sh accepts the AFE experiment's NUMERIC knob
+    (SKYWRITER_AFE_RXATT=<0..255>), validates it is a decimal 0..255
+    integer (a bad value must abort the build rather than silently
+    mis-build the experiment), forwards it inside the ONE folded
+    `compiler.cpp.extra_flags` value, and keeps it INDEPENDENT of the
+    calibration ladder — a separate `if`, never an `elif` arm, so it
+    composes with whichever cal= variant the round chooses."""
+    flash = (SKETCH.parents[1] / "flash.sh").read_text()
+    assert 'if [ -n "${SKYWRITER_AFE_RXATT:-}" ]' in flash, (
+        "the AFE knob is presence-triggered (a numeric value, not =1)")
+    assert "*[!0-9]*" in flash, (
+        "a non-decimal value must be rejected before the build")
+    assert "-gt 255" in flash, (
+        "values above the parameter's documented 8-bit range must be "
+        "rejected before the build")
+    assert ('set -- "$@" "-DSKYWRITER_AFE_RXATT='
+            '${SKYWRITER_AFE_RXATT}"') in flash, (
+        "the knob must reach the compiler as a -D definition")
+    # Independent of the calibration rungs: composed, never an elif arm.
+    afa_line = 'elif [ "${SKYWRITER_CAL_DISABLE_AFA:-0}" = "1" ]; then'
+    afe_line = 'if [ -n "${SKYWRITER_AFE_RXATT:-}" ]; then'
+    assert afa_line in flash and flash.index(afa_line) < flash.index(afe_line), (
+        "the AFE knob composes AFTER the calibration chain — a separate "
+        "if, never an elif arm of the cal ladder")
+    # The single fold emission is untouched.
+    assert flash.count("set -- --build-property") == 1, (
+        "all -D flags must still fold into ONE compiler.cpp.extra_flags "
+        "value")
+
+
+def test_run_tests_compiles_the_afe_variant():
+    """run_tests.sh compiles the AFE experiment region (with the
+    acceptance trace enabled — exactly the build the hardware round
+    flashes), so its `#if SKYWRITER_AFE_RXATT >= 0` branch is never dead
+    code in the default build."""
+    run_tests = (SKETCH.parents[2] / "run_tests.sh").read_text()
+    assert "-DSKYWRITER_EVENT_TRACE=1 -DSKYWRITER_AFE_RXATT=128" in (
+        run_tests), (
+        "run_tests.sh must compile the AFE experiment variant (the "
+        "128 rung with the acceptance trace — the build the next "
+        "hardware round flashes)")
+
+
+def test_afe_never_makes_parameters_persistent():
+    """P3.33's safety rule: the Make Persistent command (runtime
+    parameter ID 0xFF00, "Store RTPs for AFE") is documented by the
+    vendor and PROHIBITED here — everything stays runtime-only so a
+    power cycle returns the sensor to its stored values. No persistent
+    write can hide anywhere in executable code: the sketch's
+    comment-stripped code contains no 0xFF byte at all (the little-
+    endian 0xFF00 payload would be the first)."""
+    code = sketch_code()
+    assert "0xFF" not in code, (
+        "the sketch must never send the Make Persistent command (0xFF00) "
+        "or any 0xFF payload byte — the AFE experiment is runtime-only, "
+        "a power cycle restores the sensor's stored values")
+
+
+def test_afe_comment_states_the_framing_size_byte_truth():
+    """A discovery from the same extraction: the byte both drivers have
+    called a "control write" (0x10) is the Set_Runtime_Parameter frame's
+    own SIZE byte (0x10 = 16 bytes; the Request_Message examples in the
+    vendor's own Appendix A open with 0x0C = 12). The sketch comment
+    must state it — the AFE read-back depends on the same rule."""
+    src = sketch_source()
+    for token in ("Size byte", "0x0C"):
+        assert token in src, (
+            f"missing the framing token {token!r} — the first byte of "
+            "every sensor message frame is its own length")

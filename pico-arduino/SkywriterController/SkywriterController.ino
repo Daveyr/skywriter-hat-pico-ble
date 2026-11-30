@@ -79,6 +79,20 @@
     by AFA, the adaptive filter), named cal=disable_afa on the serial
     lines. Its FAIL would exhaust the code-side ladder and leave the
     damaged-board hypothesis (the blocked Raspberry Pi cross-check).
+    And since fix item P3.33 — hardware rounds 8 and 9 (2026-11-28 /
+    2026-11-30, findings F29–F33) measured that rung failing too, and
+    eliminated the power rail with a clean bench supply — the LAST
+    code-side lever is the sensor's receive level: a compile-time
+    experiment knob SKYWRITER_AFE_RXATT=<0..255> that reads the sensor's
+    five stored per-electrode signal-matching values (the AFE (Analog
+    Front End) parameters afeRxAtt, runtime parameter IDs 0x50–0x54,
+    extracted from the vendor's public interface guide DS40001718E
+    §4.4.3 — never guessed) and then writes the given value to all five
+    electrodes, runtime-only (never the Make Persistent command 0xFF00).
+    The serial evidence names it: the `SKYSTATE afe_rxatt` line prints
+    the measured baseline values, and `afe=rxatt0xNN` on the sensor_ok
+    and health lines names the applied rung (the default build prints
+    afe=factory and sends no AFE command at all).
 
   Radio profile: specs/ble_hid.md §3–§4. This sketch implements:
   - AC-BLE-01 — the device advertises as `Skywriter HID` (the name is
@@ -359,6 +373,146 @@ static const unsigned char RUNTIME_AUTO_CALIBRATION[SW_SET_RUNTIME_PAYLOAD_SIZE]
 #define SKYWRITER_CAL_VARIANT_NAME "legacy_all_enabled"
 #endif
 
+// 5. AFE signal matching — the receive-level experiment (P3.33, opened by
+//    hardware rounds 8–9: findings F29–F33).
+//
+//    WHERE THE CODE-SIDE LADDER STANDS. Rounds 6–9 eliminated, on measured
+//    evidence, every other explanation for the boot-time receiver
+//    saturation (the sensor's Clipping health bit set on the FIRST data
+//    frame of every fresh boot, seventeen boots without one healthy
+//    0x80): supply voltage, mounting/environment, baseline drift,
+//    auto-calibration in all four vendor combinations (the whole
+//    P3.31/P3.32 ladder), the transfer (TS) line, radio coupling (the
+//    sensor auto-hops its 44–115 kHz carrier — 2.4 GHz cannot alias in)
+//    and the power rail itself (a clean bench 3.3 V changed nothing).
+//    The touch channel is PROVEN healthy (round 8's west-zone rerun),
+//    so the fault is confined to the position channel and the Clipping
+//    bit. The Clipping bit means the analog-to-digital converters'
+//    input is out of range; the vendor-designed remedy for exactly that
+//    symptom is to lower the receive signal level, and the message
+//    interface exposes one knob for it.
+//
+//    THE EXTRACTED FACTS (first-hand, from the vendor's PUBLIC interface
+//    guide — MGC3030/3130 GestIC Library Interface Description,
+//    DS40001718E §4.4.3 "Analog Front End (AFE) Category"; the repo's
+//    own datasheets/Interface.pdf is DRM-encrypted and resists text
+//    extraction, so the public document was downloaded and decoded on
+//    2026-11-30 for exactly this item — no guessed IDs):
+//      * §4.4.3.1 Signal Matching: "Signal matching parameters are used
+//        to adjust the Rx signal level at the sampling point." Five
+//        per-electrode parameters: afeRxAtt_S = 0x50 (South electrode),
+//        afeRxAtt_W = 0x51, afeRxAtt_N = 0x52, afeRxAtt_E = 0x53,
+//        afeRxAtt_C = 0x54 (Center). Argument0 carries the value,
+//        documented range 0x00..0xFF (one 8-bit value per electrode);
+//        Argument1 is "not used" (written as 0).
+//      * There is NO separate "gain" runtime parameter in the public
+//        message reference — the receive LEVEL the message interface
+//        exposes IS this signal-matching value. The chip datasheet
+//        (§4.4 "Receive (Rx) Channels") cross-checks the mechanism: each
+//        of the five receive channels is signal-matching stage → buffer
+//        → programmable gain amplifier → dedicated ADC, and the
+//        signal-matching block "adjusts the received signal towards the
+//        same value of high and low ADC samples" — the level at the
+//        sampling point, which is where the Clipping bit reports
+//        saturation.
+//      * NO factory default values are documented anywhere public. The
+//        Appendix A worked byte examples (Table A-2: S=0x98 W=0x96
+//        N=0x98 E=0x91 C=0xD9) are explicitly "just examples" of one
+//        tuned electrode design, and the real values are
+//        electrode-design-specific (the vendor's Aurea tool exists to
+//        parameterise them). So the experiment MEASURES this board's
+//        current values instead: Request_Message (0x06) with MessageID
+//        0xA2 and the RTP ID as Param — Table A-1's own fixed
+//        AFERXATT_* read commands — and the sensor answers with a
+//        Set_Runtime_Parameter frame carrying the current value (or
+//        stays silent). The five measured values print as the
+//        `SKYSTATE afe_rxatt` line: the baseline evidence, and a direct
+//        test of the damaged-stored-parameters hypothesis (values that
+//        read back as 0x00/0xFF/extreme would explain a railed front
+//        end; sane values point at the hardware).
+//      * THE FRAMING TRUTH this extraction settled: the first byte of
+//        every sensor message frame is its own SIZE byte — the 0x10 both
+//        drivers have been labelling a "control write" is the
+//        Set_Runtime_Parameter frame's length (0x10 = 16 bytes), and
+//        the Request_Message examples in the same vendor table open
+//        with 0x0C = 12 bytes, their own length. The read-back below
+//        sends its 12-byte frame the same way. (The wire bytes both
+//        drivers send are correct either way — only the label was
+//        wrong; the constant name SW_CONTROL_WRITE stays to avoid
+//        churn, its comment here is the correction.)
+//
+//    THE KNOB. SKYWRITER_AFE_RXATT=<0..255>, forwarded by flash.sh as
+//    -DSKYWRITER_AFE_RXATT=<n> (validated decimal 0..255 there), default
+//    -1 = OFF — the default build sends NO AFE command at all, so its
+//    behaviour is byte-for-byte unchanged and the serial lines name it
+//    afe=factory. With the knob set, the configuration sequence gains
+//    an AFE stage AFTER the four standard commands: first the five
+//    read-backs (baseline evidence; a missing reply prints `none` —
+//    EVIDENCE, never a configuration failure), then five
+//    Set_Runtime_Parameter writes applying the knob's value to ALL FIVE
+//    electrodes, each acknowledged through the same System_Status wait
+//    as every standard command (a failed write fails the attempt with
+//    cmd_index 4..8 and the P3.26 whole-sequence retry covers it).
+//    Applying one value to all five is the vendor's own presentation
+//    (its Appendix A example writes all five in one table) and keeps the
+//    experiment ONE variable — the value rung. Honest cost note: the
+//    touch channel is proven healthy and its matching value changes
+//    too; the write is runtime-only, so a power cycle restores the
+//    stored values, and if touch degrades while clip clears the
+//    read-back line plus the applied value tell that story.
+//
+//    DIRECTION HONESTY. The parameter NAME says attenuation (RxAtt —
+//    higher value, more attenuation, lower level at the sampling
+//    point: the direction that relieves clipping), but neither public
+//    document states the transfer function. The knob is therefore
+//    VALUE-selectable: the "gain ladder" of the work item resolves to
+//    the documented 8-bit range itself, and the hardware loop walks it
+//    in either direction off one build, using the health line's clip=
+//    bit as the instrument — one value rung at a time.
+//
+//    SAFETY. NEVER the Make Persistent command (RTP ID 0xFF00, "Store
+//    RTPs for AFE", DS40001718E Table A-2): everything here stays
+//    RUNTIME-ONLY, so a power cycle returns the sensor to its stored
+//    values. No persistent write to the sensor, ever.
+//
+//    HARDWARE JUDGEMENT (the next round; remember the standing
+//    re-pair-after-reflash caveat): flash
+//    SKYWRITER_EVENT_TRACE=1 SKYWRITER_AFE_RXATT=<n>
+//    ./pico-arduino/flash.sh pico-arduino/SkywriterController, confirm
+//    the boot line says afe=rxatt0x<n> and read the afe_rxatt baseline
+//    line, then palm-hover. PASS = a live frame shows clip=0 AND
+//    position events appear (events pos + hid pointer climbing
+//    together). FAIL = clip=1 still set → step the value (the next
+//    rung) and re-judge; judged over MULTIPLE boots — the 2026-11-24
+//    boot's ~4 minutes of working position mean a marginal fault can
+//    pass on some boots. If no value clears it, the code-side levers
+//    are exhausted and the damaged-board verdict rests on the
+//    Raspberry Pi cross-check (the F24/H4 test — see
+//    examples/sysinfo_test.py, its instrument).
+#ifndef SKYWRITER_AFE_RXATT
+#define SKYWRITER_AFE_RXATT -1
+#endif
+
+// The experiment's identity on the serial console — the P3.31
+// anti-mistake pattern applied to the receive level: the `afe=` token
+// names WHAT this build does to the sensor's front end on BOTH the
+// sensor_ok boot line and the repeating health line. `factory` = no AFE
+// writes (the sensor keeps its stored signal-matching values);
+// `rxatt0xNN` = the value the five writes apply (zero-padded hex, so a
+// capture names the rung even when the monitor attaches after boot).
+static void print_afe_variant_token() {
+  Serial.print(" afe=");
+#if SKYWRITER_AFE_RXATT >= 0
+  Serial.print("rxatt0x");
+  unsigned char afe_value = (unsigned char)SKYWRITER_AFE_RXATT;
+  if (afe_value < 0x10) Serial.print('0');
+  Serial.print(afe_value, HEX);
+#else
+  Serial.print("factory");
+#endif
+}
+
+
 // Wait for the sensor's System_Status acknowledge of `msg_id`, exactly like
 // the Python driver's `get_status()`: up to 10 attempts, 1 ms apart, each
 // pulling the TS line low, clocking a 26-byte header frame through I2C,
@@ -396,7 +550,10 @@ static bool sensor_wait_system_status(unsigned char msg_id) {
 static bool sensor_send_runtime_command(
     const unsigned char payload[SW_SET_RUNTIME_PAYLOAD_SIZE]) {
   Wire.beginTransmission(SW_ADDR);
-  Wire.write(SW_CONTROL_WRITE);  // the Python driver's 0x10 control byte
+  // The frame's own Size byte (0x10 = 16 bytes: this byte + the 15
+  // below) — the byte both drivers have called a "control write" is the
+  // message length; see the P3.33 framing note above.
+  Wire.write(SW_CONTROL_WRITE);
   // EXACTLY 15 payload bytes — see the bring-up comment above (deviation D2).
   for (unsigned char i = 0; i < SW_SET_RUNTIME_PAYLOAD_SIZE; i++) {
     Wire.write(payload[i]);
@@ -405,9 +562,150 @@ static bool sensor_send_runtime_command(
   return sensor_wait_system_status(SW_SET_RUNTIME);
 }
 
-// One whole four-command configuration pass. Returns -1 when every command
-// was acknowledged, or the 0-based index of the command whose acknowledgment
-// never arrived (the F12 evidence named cmd_index=0 and cmd_index=1).
+#if SKYWRITER_AFE_RXATT >= 0
+// --- P3.33: the AFE signal-matching experiment (gated region) ---
+//
+// Compiled ONLY when flash.sh was invoked with
+// SKYWRITER_AFE_RXATT=<0..255>; the default build contains none of
+// this. The five write payloads follow the vendor's Appendix A
+// (Table A-2) frame layout byte-for-byte with the knob's value in
+// Argument0 — runtime parameter IDs 0x50..0x54, one per electrode
+// (South, West, North, East, Center), Argument1 = 0 ("not used").
+static const unsigned char RUNTIME_AFE_RXATT_S[SW_SET_RUNTIME_PAYLOAD_SIZE] = {
+  0x00, 0x00, 0xA2,   0x50, 0x00,   0x00, 0x00,
+  (unsigned char)SKYWRITER_AFE_RXATT, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00 };
+
+static const unsigned char RUNTIME_AFE_RXATT_W[SW_SET_RUNTIME_PAYLOAD_SIZE] = {
+  0x00, 0x00, 0xA2,   0x51, 0x00,   0x00, 0x00,
+  (unsigned char)SKYWRITER_AFE_RXATT, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00 };
+
+static const unsigned char RUNTIME_AFE_RXATT_N[SW_SET_RUNTIME_PAYLOAD_SIZE] = {
+  0x00, 0x00, 0xA2,   0x52, 0x00,   0x00, 0x00,
+  (unsigned char)SKYWRITER_AFE_RXATT, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00 };
+
+static const unsigned char RUNTIME_AFE_RXATT_E[SW_SET_RUNTIME_PAYLOAD_SIZE] = {
+  0x00, 0x00, 0xA2,   0x53, 0x00,   0x00, 0x00,
+  (unsigned char)SKYWRITER_AFE_RXATT, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00 };
+
+static const unsigned char RUNTIME_AFE_RXATT_C[SW_SET_RUNTIME_PAYLOAD_SIZE] = {
+  0x00, 0x00, 0xA2,   0x54, 0x00,   0x00, 0x00,
+  (unsigned char)SKYWRITER_AFE_RXATT, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00 };
+
+// Read one runtime parameter's current value back: Request_Message
+// (0x06), MessageID 0xA2 ("answer with the Set_Runtime_Parameter
+// message"), Param = the RTP ID — Table A-1's fixed AFERXATT_* request
+// commands. The 12-byte frame opens with its own Size byte (0x0C),
+// exactly the framing rule the standard commands follow with 0x10. The
+// sensor answers with a Set_Runtime_Parameter frame identifying the
+// SAME RTP ID, Argument0's low byte = the current value — or stays
+// silent, which the caller reports as evidence, never a failure.
+// Transfer-line discipline is sensor_wait_system_status's (P3.23):
+// pull TS low, read, release with the pull-up restored on every path.
+static bool sensor_request_runtime_parameter(unsigned char rtp_id,
+                                             unsigned char* value_out) {
+  Wire.beginTransmission(SW_ADDR);
+  Wire.write(0x0C);            // the frame's own Size byte (0x0C = 12)
+  Wire.write(0x00);            // Flags
+  Wire.write(0x00);            // Seq
+  Wire.write(SW_REQUEST_MSG);  // ID 0x06: Request_Message
+  Wire.write(SW_SET_RUNTIME);  // MessageID: request the 0xA2 message back
+  Wire.write((unsigned char)0);  // Reserved (3 bytes, write as 0)
+  Wire.write((unsigned char)0);
+  Wire.write((unsigned char)0);
+  Wire.write(rtp_id);          // Param: the RTP ID to read back (LE word)
+  Wire.write((unsigned char)0);
+  Wire.write((unsigned char)0);
+  Wire.write((unsigned char)0);
+  if (Wire.endTransmission() != 0) return false;
+
+  for (int attempt = 0; attempt < 10; attempt++) {
+    delay(1);
+    pinMode(SKYWRITER_PIN_TS, OUTPUT);
+    digitalWrite(SKYWRITER_PIN_TS, LOW);
+
+    bool ok = false;
+    if (Wire.requestFrom(SW_ADDR, (unsigned char)26) >= 12) {
+      Wire.read();  // byte 0: Size
+      Wire.read();  // byte 1: Flags
+      Wire.read();  // byte 2: Sequence
+      unsigned char ident = Wire.read();  // byte 3: 0xA2 (the requested message)
+      unsigned char id_lo = Wire.read();  // byte 4: RTP ID, low byte
+      Wire.read();                        // byte 5: RTP ID, high byte
+      Wire.read();                        // byte 6: Reserved
+      Wire.read();                        // byte 7: Reserved
+      unsigned char arg0 = Wire.read();   // byte 8: Argument0 low = the value
+      ok = (ident == SW_SET_RUNTIME) && (id_lo == rtp_id);
+      if (ok && value_out != nullptr) *value_out = arg0;
+    }
+    // Drain any remaining bytes so the bus starts clean next attempt.
+    while (Wire.available()) Wire.read();
+
+    // Release the transfer line with its pull-up restored (P3.23).
+    digitalWrite(SKYWRITER_PIN_TS, HIGH);
+    pinMode(SKYWRITER_PIN_TS, INPUT_PULLUP);
+    if (ok) return true;
+  }
+  return false;
+}
+
+// The baseline evidence line: the five stored signal-matching values,
+// measured before anything is changed. `none` per electrode = the
+// sensor stayed silent on that read-back — evidence (a dead or wedged
+// front end says so by not answering), never a configuration failure:
+// the writes below are gated by their own System_Status acks.
+static void afe_read_and_report() {
+  static const unsigned char rtp_ids[5] = { 0x50, 0x51, 0x52, 0x53, 0x54 };
+  static const char* const names[5] = { "s", "w", "n", "e", "c" };
+  Serial.print("SKYSTATE afe_rxatt");
+  for (unsigned char i = 0; i < 5; i++) {
+    unsigned char value = 0;
+    Serial.print(' ');
+    Serial.print(names[i]);
+    Serial.print('=');
+    if (sensor_request_runtime_parameter(rtp_ids[i], &value)) {
+      Serial.print("0x");
+      if (value < 0x10) Serial.print('0');
+      Serial.print(value, HEX);
+    } else {
+      Serial.print("none");
+    }
+  }
+  Serial.println();
+}
+
+// The five writes: the knob's value to all five electrodes, each through
+// the standard sender (System_Status ack per command). Returns -1 when
+// every write was acknowledged, or 4 + i (an EXTENDED command index:
+// the five writes queue after the four standard commands) — so a
+// failed write fails the whole attempt and the P3.26 retry reruns the
+// WHOLE sequence, exactly like a failed standard command.
+static int afe_write_stage() {
+  static const unsigned char* commands[5] = {
+    RUNTIME_AFE_RXATT_S, RUNTIME_AFE_RXATT_W, RUNTIME_AFE_RXATT_N,
+    RUNTIME_AFE_RXATT_E, RUNTIME_AFE_RXATT_C,
+  };
+  for (unsigned char i = 0; i < 5; i++) {
+    if (!sensor_send_runtime_command(commands[i])) {
+      return (int)(4 + i);
+    }
+  }
+  return -1;
+}
+#endif  // SKYWRITER_AFE_RXATT >= 0
+
+
+// One whole configuration pass: the four standard commands, then — only in
+// a P3.33 experiment build — the AFE stage (read-back evidence first,
+// then the five writes). Returns -1 when every command was acknowledged,
+// or the 0-based index of the command whose acknowledgment never arrived
+// (the F12 evidence named cmd_index=0 and cmd_index=1; the experiment
+// writes extend the indices to 4..8, one per electrode, so a failed AFE
+// write names which electrode's command went unanswered).
 static int configure_sensor_attempt() {
   static const unsigned char* commands[] = {
     RUNTIME_ENABLE_AIRWHEEL,
@@ -421,6 +719,13 @@ static int configure_sensor_attempt() {
       return (int)i;
     }
   }
+#if SKYWRITER_AFE_RXATT >= 0
+  // P3.33: the baseline evidence BEFORE any change (the measured
+  // signal-matching values on the `SKYSTATE afe_rxatt` line), then the
+  // five writes through the standard acked sender.
+  afe_read_and_report();
+  return afe_write_stage();
+#endif
   return -1;
 }
 
@@ -453,7 +758,11 @@ static void sensor_config_report_success() {
   Serial.print(" took_ms=");
   Serial.print(millis() - sensor_config_attempt_start_ms);
   Serial.print(" cal=");
-  Serial.println(SKYWRITER_CAL_VARIANT_NAME);
+  Serial.print(SKYWRITER_CAL_VARIANT_NAME);
+  // P3.33: the AFE experiment's identity joins the calibration variant's
+  // on the boot line (afe=factory / afe=rxatt0xNN).
+  print_afe_variant_token();
+  Serial.println();
 }
 
 static void sensor_config_report_failure(unsigned long attempt,
@@ -556,6 +865,11 @@ static void print_health_status(unsigned long now_ms) {
   // experiment's own judgement reads.
   Serial.print(" cal=");
   Serial.print(SKYWRITER_CAL_VARIANT_NAME);
+  // P3.33: the receive-level experiment's identity repeats here too
+  // (afe=factory / afe=rxatt0xNN) — the health line is the one a
+  // late-attached monitor sees, and its clip= bit is this experiment's
+  // judgement instrument.
+  print_afe_variant_token();
   // Shares are printed so they are visible without arithmetic (P4.0a T5).
   // A division by zero is impossible once polls > 0; a 0 poll count (never
   // reached in a live loop) prints 0.00%.

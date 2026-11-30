@@ -266,6 +266,63 @@ captured); if this rung also fails, the code-side ladder is EXHAUSTED
 and the remaining hypotheses are the damaged board and the blocked
 Raspberry Pi cross-check (F24).
 
+Implementation note (P3.33, 2026-11-30): hardware rounds 8–9 (findings
+F29–F33) failed the vendor-canonical rung too, and eliminated the
+power rail with a clean bench supply — seventeen boots without one
+healthy `sysinfo=0x80`, the touch channel proven healthy on all five
+electrodes, so the fault is confined to the position channel and the
+Clipping bit. The one remaining code-side lever is the sensor's
+receive level, and its parameter IDs were EXTRACTED from the vendor's
+public interface guide before any payload was written (DS40001718E
+§4.4.3, the public copy — the repo's own Interface.pdf is
+DRM-encrypted): five per-electrode SIGNAL-MATCHING parameters
+`afeRxAtt_S/W/N/E/C`, runtime parameter IDs 0x50..0x54, one 8-bit
+value each ("used to adjust the Rx signal level at the sampling
+point"; Argument1 not used). Two honest gaps recorded with them: NO
+separate "gain" runtime parameter exists in the public message
+reference — the signal-matching value IS the receive-level knob the
+message interface exposes (the chip datasheet §4.4 cross-checks the
+chain: signal matching → programmable gain amplifier → dedicated ADC)
+— and NO factory default values are documented anywhere public (the
+Appendix A worked examples S=0x98 W=0x96 N=0x98 E=0x91 C=0xD9 are
+explicitly "just examples" of another electrode design), so the
+experiment MEASURES this board's current values first: Request_Message
+(0x06, MessageID 0xA2, Param = the RTP ID — Table A-1's fixed
+AFERXATT_* read commands) answered by a Set_Runtime_Parameter frame
+carrying the current value, printed as the `SKYSTATE afe_rxatt s=..
+w=.. n=.. e=.. c=..` baseline line (a silent sensor prints `none` —
+evidence, never a configuration failure). The write side is the
+compile-time knob `SKYWRITER_AFE_RXATT=<0..255>` (flash.sh validates
+the decimal range and forwards it inside the ONE folded
+`compiler.cpp.extra_flags` value; default -1 = OFF, and the default
+build sends NO AFE command at all): after the four standard commands,
+five Set_Runtime_Parameter writes apply the value to ALL FIVE
+electrodes through the standard System_Status-acked sender (a failed
+write fails the attempt with the extended cmd_index 4..8 and the
+P3.26 whole-sequence retry covers it). Runtime-only on purpose: the
+Make Persistent command (0xFF00, "Store RTPs for AFE") is documented
+by the vendor and PROHIBITED — a power cycle restores the stored
+values. The serial evidence names the rung on both the `sensor_ok`
+boot line and the health line (`afe=factory` / `afe=rxatt0xNN`), and
+the knob is independent of the calibration variants (composes with
+whichever `cal=` rung the round chooses). Direction honesty: the
+parameter NAME says attenuation (higher value = more attenuation =
+lower level — the direction that relieves clipping) but neither public
+document states the transfer function, so the "gain ladder" resolves
+to the documented 8-bit range itself and the hardware loop walks it
+VALUE by value off one build, with the health line's `clip=` bit as
+the instrument. Hardware judgement (next round; re-pair after the
+reflash): flash
+`SKYWRITER_EVENT_TRACE=1 SKYWRITER_AFE_RXATT=<n> ./pico-arduino/flash.sh
+pico-arduino/SkywriterController`, read the `afe_rxatt` baseline line,
+then palm-hover — PASS = a live frame shows `clip=0` AND position
+events appear (`events pos` + `hid pointer` climbing together); FAIL =
+`clip=1` still set → step the value and re-judge, over MULTIPLE boots
+(the 2026-11-24 working window means a marginal fault can pass on some
+boots). The Raspberry Pi cross-check (F24/H4) runs in parallel — its
+instrument is `examples/sysinfo_test.py`, which prints the same health
+byte per event on the sensor's native platform.
+
 ## 7. Performance
 
 | Metric | Requirement | Verification |
