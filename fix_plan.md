@@ -925,6 +925,38 @@ docker run -it --rm \
      marginal or intermittent, not absolute. Every next test is
      judged over multiple boots, and any live clip=0 is followed
      immediately by a hover for position on that boot.
+     Update (2026-11-30, hardware round 9 — run by a person at the
+     bench; the round's record is `HW_REPORT.md`, findings F32–F33,
+     appended to the unconsumed round-8 report). The marker's H1
+     ran in its canonical form: the sensor's VCC moved from the
+     Pico's 3V3 to a bench supply (3.3 V, 120 mA limit, common
+     ground; the Pico stayed on its own regulator, so both the
+     regulator and the radio's current spikes left the sensor's
+     supply path), same `cal=disable_afa` build, no reflash.
+     Result: FAIL, on both forms of evidence — nine fresh boots,
+     every one showing the Clipping bit on its FIRST frame (now
+     seventeen boots across rounds 6–9 without a single healthy
+     `0x80`), and palm hovers on bench power produced ZERO frames
+     with no live clip=0 ever appearing. Conducted rail noise is
+     ELIMINATED, and with it the radio's only plausible coupling
+     path (aliasing was already physically dead — the sensor
+     auto-hops its 44–115 kHz carrier). Per the marker's branch
+     logic H2 is SKIPPED (the capacitor and BLE-off builds were
+     conditional on H1 showing a change). The eliminated list is
+     now: supply voltage, mounting, baseline drift, calibration in
+     all four vendor combinations, the transfer line, radio
+     coupling, the power rail. Exactly two suspects remain: the
+     AFE receive gain (H3, P3.33 — the inner loop's next code
+     item) and the board itself (H4, the F24 Raspberry Pi
+     cross-check — UNBLOCKED IN PROGRESS: the human moves to the
+     Pi next, wiring and procedure recorded in the report's
+     next-steps; the sensor's internal firmware is NOT touched
+     for it — never run `firmware/update.py` for this test).
+     Honest reading of the direction: clipping from the first
+     frame of every boot, on a clean external supply, with the
+     touch electrodes proven healthy, increasingly resembles a
+     fault inside the sensor's own front end or its stored
+     parameters — the Pi test convicts or acquits.
 - **Script invocation**: run the scripts as `bash ralph.sh` /
   `bash run_tests.sh` — their executable bit could not be set in this
   environment (`chmod` is blocked); run `chmod +x ralph.sh run_tests.sh`
@@ -1379,6 +1411,16 @@ item names what needs the Pico W plugged in.
       clip=0 is followed immediately by a hover for position on
       that boot. The F24 Raspberry Pi cross-check remains the
       endgame discriminator.
+      Round 9 addendum (2026-11-30, findings F32–F33): the rail
+      branch (i) above has now been MEASURED and eliminated — the
+      sensor on a clean bench 3.3 V (common ground, Pico on its
+      own regulator) showed the identical first-frame clip=1 on
+      nine fresh boots, and bench-power hovers produced zero
+      frames. The BLE-off build is therefore permanently off the
+      list. Hypothesis (h)'s surviving members: the AFE receive
+      gain (P3.33) and the damaged board (F24, in progress — the
+      human is preparing the Pi cross-check, whose verdict closes
+      the case either way).
       Reported symptoms (session 1, Linux/BlueZ laptop): the cursor jumps or
       teleports; it moves the wrong way or along the wrong axis; keyboard and
       media keys fire. Clicks and scrolling were not listed as symptoms. The

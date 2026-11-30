@@ -1,4 +1,9 @@
-# HW_REPORT.md — hardware round 8 (2026-11-28): the ladder's last rung fails; the west zone clears its name
+# HW_REPORT.md — hardware rounds 8 & 9 (2026-11-28 / 2026-11-30): the ladder's last rung fails, the west zone clears its name, and a clean bench supply changes nothing
+
+(Round 9 — the bench supply test — is appended below; the loop
+consumes both rounds together on its next start. Findings F29–F31
+are round 8; F32–F33 are round 9.)
+
 
 Run by a person on the host (not by the loop). Build: the P3.32
 vendor-canonical rung `cal=disable_afa` (calibration command
@@ -154,3 +159,93 @@ same bench (radio running) means any permanent always-on fault must
 explain how position ever worked, so the true fault, if real, is
 marginal or intermittent. And the instant a live `clip=0` appears:
 hover immediately on that boot and record whether position flows.
+
+---
+
+# Hardware round 9 (2026-11-30): the bench 3.3 V supply test (H1)
+
+Run by a person at the bench. Build unchanged from round 8 — the
+`cal=disable_afa` variant, no reflash, no re-pairing (power cycles
+do not break the pairing). The ONE change: the sensor's VCC moved
+from the Pico's 3V3 to a bench power supply (3.3 V, 120 mA
+current limit, common ground with the Pico — the sensor bus needs
+the shared ground). The Pico itself stayed on its own on-board
+regulator, so the test isolates exactly the plan's H1 form: the
+Pico's regulator AND the radio's current spikes are out of the
+sensor's supply path. Findings F32–F33.
+
+## F32 — H1 FAIL on boot evidence: a clean bench supply does not
+clear the Clipping bit
+
+Nine fresh boots across two capture sessions (the monitor
+restart-loop method, AGENTS.md's gotcha), including several full
+boot captures straight from the `sensor_ok` line. Every single
+boot: the FIRST data frame reports `sysinfo=0xA0 noise=0 clip=1`
+(`frames sensor=1` at the first captured line proves the verdict
+belongs to the boot frame). No clean `sysinfo=0x80` on any boot —
+that is now **seventeen boots across rounds 6–9** without one
+healthy reading.
+
+## F33 — H1 FAIL on live evidence: palm hovers on bench power
+produce zero frames
+
+Slow palm descents and hovers, up and down, on every connection
+while the monitor captured: the counters never moved — `frames
+sensor=1`, `ts_low=1`, every event counter frozen at 0. Zero frames
+during the hovers, and no live `clip=0` ever appeared; the health
+lines carried the boot frame's 0xA0 throughout.
+
+## Verdict and the branch it forces
+
+With the sensor running on a clean external supply, its behaviour
+is IDENTICAL in every respect to the Pico-rail behaviour.
+**Conducted rail noise is eliminated** — and with it the radio's
+only plausible coupling path. Per the marker's branch logic, **H2
+is skipped entirely** (no 100 nF capacitor test, no BLE-off
+serial-only build: both were conditional on H1 showing a change).
+The sensor's supply, mounting, baseline drift, calibration in all
+four vendor combinations, the transfer line, radio coupling and
+now the power rail itself are ALL eliminated.
+
+What remains is exactly two suspects:
+- **H3 — the AFE receive gain** (work item P3.33, already queued in
+  the ledger): the one software lever no driver has ever touched;
+  needs the inner loop to land the experiment build.
+- **H4 — the board itself**, decided by the Raspberry Pi
+  cross-check (F24, unblocked in progress — the human moves to the
+  Pi next, 2026-11-30). Honest reading of the direction: clipping
+  from the first frame of every boot, on a clean supply, with the
+  touch electrodes proven healthy, increasingly resembles a fault
+  inside the sensor's own front end or its stored parameters —
+  the Pi test convicts or acquits.
+
+## Next steps
+
+1. **H4 — the Raspberry Pi cross-check (now the active test):**
+   seat the sensor on its native platform with this repo's
+   original Python driver (`library/` — the stock Pimoroni driver
+   carrying the P3.30 health-byte instrument, `skywriter.sysinfo`,
+   printed per event). Wiring (BCM numbering, from the driver's own
+   constants `SW_RESET_PIN = 17`, `SW_XFER_PIN = 27`): sensor VCC
+   → Pi pin 1 (3V3), GND → Pi pin 6, SDA → Pi pin 3, SCL → Pi pin
+   5, TRFR → Pi pin 13 (GPIO 27), RESET → Pi pin 11 (GPIO 17) —
+   all six within the first 13 header pins, the same positions the
+   original HAT used, so any larger 40-pin Pi works with the sensor
+   on wires instead of seated on top. The sensor's INTERNAL
+   firmware is NOT touched (never run `firmware/update.py` for
+   this test — it reflashes the sensor over the bus and is the
+   brick-risk path). Reading: hover/touch exercises with the
+   sysinfo printed per frame — `sysinfo=0x80/0x81 clip=0` on the
+   Pi → OUR Pico-side setup is at fault; `sysinfo=0xA0 clip=1` or
+   dead on the Pi too → the board is damaged and the case closes
+   with that verdict. Note: `examples/test.py` predates the
+   sysinfo surface and does NOT print it — the cross-check needs
+   the small sysinfo-printing script (or a `move`/`touch` handler
+   printing `skywriter.sysinfo`, which updates only when frames
+   arrive, so exercise the sensor while it runs).
+2. **H3 — the AFE gain build (P3.33)** when the inner loop next
+   runs: the last software rung, and potentially a WORKAROUND even
+   if the board is marginal (reduced gain may stop the ADCs
+   saturating and let position through).
+3. After the cross-check, whichever way it goes, the verdict gets
+   recorded as the case's conclusion in the ledger.
