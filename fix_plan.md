@@ -1012,6 +1012,51 @@ docker run -it --rm \
         inside a live run) and the Phase-4 hardware items, so this
         iteration writes the `READY_FOR_HW` marker with the AFE
         experiment and the Pi cross-check as the next round's tests.
+     Update (2026-12-05, hardware round 10 — run by a person on a
+     Raspberry Pi 2; the round's record is `HW_REPORT.md`, findings
+     F34–F35). **THE F24 CROSS-CHECK RAN AND DELIVERED ITS VERDICT:
+     the board is damaged. The clipping case is CLOSED.** On the
+     sensor's native platform (Pi 2, fresh Raspbian trixie, the
+     stock Python driver, the loop's `examples/sysinfo_test.py`
+     instrument, the original HAT's own wiring positions,
+     `i2cdetect` showing the sensor at 42): touch/tap/double-tap
+     events fired with CORRECT zone decoding (centre, north, west,
+     east — matching the Pico bench's T3 PASS), **every frame's
+     health byte read `sysinfo=0xA0` — Clipping set, identical to
+     every Pico capture** — and **zero position events despite
+     deliberate slow hovers**: the pointer channel does not exist
+     on the Pi either. Per the verdict the round-9 report defined
+     in advance, this closes the case: the Pico-side setup is
+     formally eliminated (different host, different driver,
+     different power, no radio involved — same fault), the one
+     common factor since round 5 is the board itself, and **the
+     project's sensor needs replacing**. The elimination chain is
+     closed end to end: supply (F21), mounting (F20), drift (F23),
+     calibration in all four combinations (F25–F29), the transfer
+     line, radio coupling, the power rail (F32/F33), and now the
+     host platform (F34). The 2026-11-24 four-minute position
+     window closes as a footnote consistent with the verdict: a
+     marginal front end that briefly held its operating point,
+     never reproduced across the seventeen-plus boots that followed
+     on either platform. Also recorded (F35): the
+     EnvironmentalNoise bit's first-ever observation (`0xB0`
+     during active touching on the Pi bench — the noise bit CAN
+     fire; the earlier always-zero readings were the Pico bench,
+     not a dead bit), a bench note that does not change the
+     verdict. Bench-reproduction notes are in the report and
+     AGENTS.md (fresh trixie needs apt `python3-setuptools` +
+     `python3-rpi.gpio` — Python 3.13 removed distutils and no
+     longer bundles setuptools; the current work lives on the
+     `loop-2` branch, so an older clone predates the sysinfo
+     instrument). Consequences for the open items: P4.0's pointer
+     gate is now CONVICTED as board hardware damage — blocked on a
+     replacement sensor, not on diagnosis; the P3.33 AFE
+     experiment's hardware judgement is now OPTIONAL (a stopgap
+     and a root-cause detail — its read-back line would show
+     whether the stored per-electrode values are wild — but it no
+     longer decides anything); and the Pi 2 bench stays intact as
+     the reference platform to capture a healthy board's
+     `sysinfo=0x80` when the replacement arrives.
 - **Script invocation**: run the scripts as `bash ralph.sh` /
   `bash run_tests.sh` — their executable bit could not be set in this
   environment (`chmod` is blocked); run `chmod +x ralph.sh run_tests.sh`
@@ -1462,6 +1507,28 @@ item names what needs the Pico W plugged in.
       gain (P3.33) and the damaged board (F24, in progress — the
       human is preparing the Pi cross-check, whose verdict closes
       the case either way).
+      CASE CONCLUSION (2026-12-05, hardware round 10, findings
+      F34–F35): the F24 cross-check RAN on a Raspberry Pi 2 (the
+      sensor's native platform, stock Python driver, the original
+      HAT's wiring positions) and delivered the damaged-board
+      verdict. Every frame read `sysinfo=0xA0` — Clipping — the
+      zones decoded correctly on touch, and ZERO position events
+      appeared despite deliberate hovers: the identical fault
+      signature. Hypothesis (h) resolves to its last member: the
+      sensor's own receive front end is damaged, and the project's
+      sensor needs replacing. The haphazard-pointer symptom of
+      this gate is CONVICTED as board hardware damage — the gate is
+      no longer a diagnosis item but a waiting item: it reruns the
+      acceptance suite when a replacement Skywriter arrives
+      (everything around the sensor is proven good — the BLE HID
+      chain end to end, the touch mapping, the zone orientation,
+      the once-per-link connect behaviour; the Pi 2 bench stays
+      intact to capture a healthy board's `sysinfo=0x80` reference
+      on the same wiring). The P3.33 AFE experiment is downgraded
+      to OPTIONAL stopgap/root-cause detail (its read-back line
+      would show whether the stored per-electrode values are
+      wild — corrupt stored parameters vs broken analogue
+      hardware — but it no longer decides anything).
       Reported symptoms (session 1, Linux/BlueZ laptop): the cursor jumps or
       teleports; it moves the wrong way or along the wrong axis; keyboard and
       media keys fire. Clicks and scrolling were not listed as symptoms. The
