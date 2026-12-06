@@ -80,6 +80,18 @@ fixture_replay() {
 # don't touch Bluetooth.
 # Build output goes to a temporary directory so the flash-tool-managed
 # build/ folders are never touched.
+#
+# P3.31/P3.32/P3.33: the controller sketch is additionally compiled in ALL
+# FOUR experiment variants — its `#if SKYWRITER_CAL_DISABLE` / `#elif
+# SKYWRITER_CAL_DISABLE_IDLE` / `#elif SKYWRITER_CAL_DISABLE_AFA` /
+# `#if SKYWRITER_AFE_RXATT >= 0` branches are never compiled by the
+# default build above, and the hardware loop flashes exactly these
+# builds (the first with the acceptance trace enabled, which also
+# exercises the trace region and the two-switch combination; the third
+# is the vendor-canonical 0x3F rung landed after round 7 failed the
+# others; the fourth is the AFE receive-level experiment landed after
+# rounds 8-9 exhausted the calibration ladder — compiled WITH the
+# acceptance trace, the exact build the next hardware round flashes).
 sketch_compile() {
   if ! command -v arduino-cli >/dev/null 2>&1; then
     echo "arduino-cli not installed — compile check skipped (the dev container provides it)"
@@ -93,6 +105,22 @@ sketch_compile() {
     echo "compiling $dir"
     arduino-cli compile -b "$FQBN" --output-dir "$out/$(basename "$dir")" "$dir" || rc=1
   done < <(find pico-arduino arduino -name '*.ino' -not -path '*/build/*' 2>/dev/null)
+  echo "compiling pico-arduino/SkywriterController (P3.31 experiment: full calibration disable + acceptance trace)"
+  arduino-cli compile -b "$FQBN" \
+    --build-property "compiler.cpp.extra_flags=-DSKYWRITER_EVENT_TRACE=1 -DSKYWRITER_CAL_DISABLE=1" \
+    --output-dir "$out/experiment_cal_full" pico-arduino/SkywriterController || rc=1
+  echo "compiling pico-arduino/SkywriterController (P3.31 experiment: idle-only calibration disable)"
+  arduino-cli compile -b "$FQBN" \
+    --build-property "compiler.cpp.extra_flags=-DSKYWRITER_CAL_DISABLE_IDLE=1" \
+    --output-dir "$out/experiment_cal_idle" pico-arduino/SkywriterController || rc=1
+  echo "compiling pico-arduino/SkywriterController (P3.32 experiment: vendor-canonical 0x3F calibration disable)"
+  arduino-cli compile -b "$FQBN" \
+    --build-property "compiler.cpp.extra_flags=-DSKYWRITER_CAL_DISABLE_AFA=1" \
+    --output-dir "$out/experiment_cal_afa" pico-arduino/SkywriterController || rc=1
+  echo "compiling pico-arduino/SkywriterController (P3.33 experiment: AFE signal-matching value 128 + acceptance trace)"
+  arduino-cli compile -b "$FQBN" \
+    --build-property "compiler.cpp.extra_flags=-DSKYWRITER_EVENT_TRACE=1 -DSKYWRITER_AFE_RXATT=128" \
+    --output-dir "$out/experiment_afe_rxatt" pico-arduino/SkywriterController || rc=1
   rm -rf "$out"
   return $rc
 }

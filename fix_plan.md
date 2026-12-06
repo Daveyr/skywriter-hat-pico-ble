@@ -462,6 +462,601 @@ docker run -it --rm \
       (a superset of the item's identity-only letter) because P3.25's
       Size validation would otherwise hide exactly the corrupt-Size
       frames H7 produces.
+    Update (2026-11-19, hardware session 5 — findings recorded, NO code
+    change this round: the human resolves the physical fault first). Three
+    separate faults were root-caused on the bench, each with captured
+    evidence; the round's full record is `HW_REPORT.md` (findings
+    F8–F13). In plain language: the sensor was being fed about 1.9 V
+    instead of 3.3 V, the laptop kept trying to reconnect with an
+    outdated pairing key after every reflash, and on cold boots the
+    device sometimes never started its radio at all because it waits for
+    the half-fed sensor:
+    - **The sensor-side root cause is FOUND AND MEASURED — the Skywriter
+      board is starving.** With the Pico running and everything plugged
+      in, the sensor's own supply pins read VCC-to-GND **1.871 V**
+      (expected ~3.3 V), Skywriter-GND-to-Pico-GND **0 V** (ground
+      solid), and Skywriter-VCC-to-Pico-3V3OUT **−1.463 V**: the supply
+      path (Pico pin 36 → wire → veroboard trace → pin-header contact →
+      Skywriter VCC) drops ~1.46 V and the MGC3130 runs at ~1.9 V. One
+      starved chip explains every sensor-side fact in this ledger: the
+      all-zero padding reads (a starved sensor queues no data frames),
+      TRFR at 15.4 mV with the sensor plugged in and 3.3 V with it
+      UNPLUGGED (an undervolted chip drags its data-ready line low; the
+      Pico/veroboard segment is proven healthy — H3's short variant is
+      ELIMINATED), the I2C (Inter-Integrated Circuit) acknowledgements
+      still happening at boot (the digital core limps at low voltage),
+      the cold-boot acknowledge failures (P3.26), and the intermittency
+      since the veroboard move (a marginal contact that varies with
+      handling). It also explains the passing 2026-11-17 static check:
+      "3.3 V at the sensor end of the supply wire" was measured at the
+      wire, not on the Skywriter itself — the drop lives across the
+      pin-header contact.
+    - **H7 is REFUTED on hardware.** The P3.24/P3.25 build's T5 rerun
+      shows `other=100 %` with `other_snap=00:00:00:00:00:00:00:00` and
+      `other_read=26` — reads complete, content all zero: "padding on
+      empty reads", the signature table's own branch for a sensor with
+      nothing queued, NOT misaligned framing. P3.25's sized reads stay
+      as correct read hygiene; the desynchronisation they were blamed
+      for never existed.
+    - **The post-reflash Bluetooth bounce is root-caused and resolved
+      host-side.** The laptop still held the 2026-11-08 pairing while
+      the Pico had been reflashed several times, so every auto-reconnect
+      died at the security step before the host subscribed to the HID
+      (Human Interface Device) reports — serial showed `pace` lines
+      (radio-level connections) at ~1.4 per second with ZERO
+      `ble_connected` (`ble conn=0` on every health line). Forget +
+      re-pair on the laptop stopped it; the link then held (conn=5,
+      disc=0). Leading mechanism (not byte-proven): the core's bond
+      store lives in a flash section appended after the firmware image,
+      so a reflash that changes the image size orphans the Pico's
+      stored pairing while the laptop keeps hers. Operational caveat
+      for AC-BLE-06 and every future round: after each reflash, expect
+      to re-pair on the host — and never run the bond-persistence test
+      with a reflash in between.
+    - Also captured this round: the full fresh-pairing btmon trace
+      (radio evidence for AC-BLE-01/02 and P3.18's pacing machinery
+      accepted on air at 15 ms), the duplicate-connect mystery SOLVED
+      (the opened callback fires once per notification-enable write —
+      P4.3's session-5 note), a PROBABLE PASS for AC-BLE-06, and the
+      cold-boot invisible-device fault with two failure captures
+      (P3.26). New items opened in §3g: P3.26 (the boot gate must
+      never make the device invisible), P3.27 (the connect drain runs
+      once per link, not once per subscription), P3.28 (`SKYSTATE
+      ble_dropped reason=`).
+    Update (2026-11-24, hardware round 5 RESOLVED — no code change; the
+    round's `HW_REPORT.md` F15/F16 hold the record). The sensor-side
+    saga is closed: the root cause was the solid-core wire feeding 3V3
+    from the Pico to the veroboard — PART-BROKEN, reading 3.3 V
+    unloaded but collapsing to 0 V under a 330 Ω (~10 mA) test load;
+    at the sensor's ~20 mA the same break produced F13's 1.87 V
+    brown-out equilibrium. Replaced with stranded wire 2026-11-24; the
+    sensor now streams ON PICO POWER ALONE. The interim
+    bench-power-supply experiment (2026-11-23) had already exonerated
+    the Pico's regulator (its pin held ~3.33 V under load; 20 mA
+    against a ~300 mA-class budget; session 1 streamed on the same
+    regulator) and re-localised the drop upstream of the header (the
+    veroboard rail read 1.87 V with the supply off, 3.3 V with it on,
+    one fixed point, no touching — the header contact was never the
+    fault, and the withdrawn "second 3V3 position" advice never
+    applied: the board is the 6-pin version). Post-fix health capture:
+    `ts_low=0.00 %`, `short_reads=0`, `frames sensor` climbing while
+    gesturing, events pos/touch/gest counting, HID (Human Interface
+    Device) button/wheel/key/media reports climbing, `dropped=0`,
+    `ble conn=5 disc=0`, transfer accounting exact (`ts_low 244 =
+    sensor 229 + other 15`). **AC-BLE-06 is an OFFICIAL PASS**
+    (2026-11-23 btmon: `LE Start Encryption` with the stored key,
+    `Encryption Change: Enabled with AES-CCM`, no SMP Pairing Request,
+    after the laptop's Bluetooth off/on). P4.0a is closed (Done
+    section) and P4.0 — the gesture acceptance run — is unblocked;
+    the loop's next open items are §3g's P3.26–P3.28.
+    Update (2026-11-25, loop iteration after HW_REPORT.md round 5): the
+    report's record is consumed into this ledger and the file is removed
+    (PROMPT.md protocol: facts live here, the file exists only between the
+    hardware loop writing it and the inner loop consuming it). Outcome by
+    finding: F8–F16 were already recorded here and in the Done entries
+    (H7 refuted, the Bluetooth bounce root-caused host-side, the fresh-
+    pairing radio evidence, AC-BLE-06's official pass, the supply starvation
+    measured and fixed — the part-broken 3V3 feed wire, F16); F17/F18 are
+    the 2026-11-25 acceptance sessions recorded in P4.0's item (still hand
+    completely quiet — the "noisy sensor" hypothesis is dead for the still
+    case and the host-facing output is event-driven; every close-range
+    touch channel works end-to-end; hover-range motion produced NOTHING —
+    hypotheses (i)–(iii) in P4.0; AirWheel verdict deferred behind hover
+    detection; the pointer channel still awaits a moving-hover proof). No
+    new code-fixable failure came out of the round that is not already a
+    work item: the open items are P3.26 (closed this iteration), P3.27,
+    P3.28 and P3.29. `bash run_tests.sh` green 4/4, 131 pytest tests; the
+    SkywriterController sketch compiles at 22 % flash / 34 % RAM (unchanged).
+     Update (2026-11-25, P3.27 commit `b5e5a49`): the connect drain is
+     latched per link — the battery refresh + neutral resync report run
+     ONCE per link (the stack's opened callback fires once per
+     notification-enable write, four to five per connection), the latch
+     clears on link loss so the next link drains again, and the health
+     line's `ble conn=` counts real links instead of subscription
+     writes. specs/ble_hid.md §6 gained the P3.27 implementation note;
+     3 new source pins in tests/test_firmware_sketch.py (verified
+     failing against the unlatched sketch first); 134 pytest tests;
+     `run_tests.sh` green 4/4; the sketch compiles at 22 % flash / 34 %
+     RAM (unchanged). On hardware (next reflash): expect exactly ONE
+     battery notification + ONE neutral-report pair per connection in
+     the btmon capture, and `ble conn=` incrementing by one per link —
+     and remember the reflash/pairing caveat (re-pair on the laptop).
+    Update (2026-11-25, P3.28 commit): the `SKYSTATE ble_dropped` line now
+    names WHY the link dropped — the radio's own disconnection reason code
+    plus a human-readable name (`reason=0x13 remote_user_terminated`,
+    `reason=0x06 key_missing`, …) — and the `specs/ble_hid.md` §6 Link-loss
+    row gained the matching implementation note. The remaining §3g item is
+    P3.29; on hardware (next reflash): after any link loss, the dropped
+    line itself says the cause — check it against btmon's own
+    disconnection report and remember the re-pair-after-reflash caveat.
+    Update (2026-11-25, P3.29 commit `672e128`): the per-event evidence
+    line is live — the device-side instrument the acceptance session's
+    two unanswerable questions asked for, plus the sensor's own health
+    bits that neither driver had ever surfaced. What landed:
+    - **SKYTRACE** — one compact serial line per DISPATCHED sensor
+      event: `pos x= y= z=`, `touch code= zone= family=`,
+      `gest code= class= edge=`, `wheel deg=`; every line ends with the
+      per-frame context `aw_valid= aw_cnt= sys=0xNN noise= clip=` (the
+      AirWheel validity flag + raw free-running counter, and the RAW
+      SystemInfo byte with bit 4 EnvironmentalNoise and bit 5 Clipping
+      decoded — the sensor's own health report, now public driver state
+      `last_sysinfo`, set on EVERY frame before the validity branches so
+      it survives even when no payload field is valid). Compile-time
+      gated, OFF by default (the 200 Hz position path stays quiet);
+      enabled for an acceptance-run build with
+      `SKYWRITER_EVENT_TRACE=1 ./pico-arduino/flash.sh …` (flash.sh
+      forwards it as `-DSKYWRITER_EVENT_TRACE=1` through
+      `--build-property build.extra_flags=` — this arduino-cli 1.x has
+      no `--build-flags` flag), position lines rate-limited to one per
+      50 ms even when enabled. Verified on-target: the default Pico W
+      build contains zero SKYTRACE strings, the traced build contains
+      them (+536 bytes).
+    - **The always-on health line** gained `sysinfo=0xNN noise= clip=`
+      after `other_read=` — the latest sensor frame's SystemInfo byte
+      and its two health bits, ungated, so the hover-deafness evidence
+      (P4.0 hypothesis (g)) is visible in every build.
+    - specs/ble_hid.md §6 gained the P3.29 implementation note; 9 new
+      tests (6 sketch pins + the behavioural
+      tests/test_driver_sysinfo.py host test through the real poll())
+      verified failing first; 148 pytest tests; `run_tests.sh` green
+      4/4; all four sketches compile.
+    On hardware (next reflash): build with
+    `SKYWRITER_EVENT_TRACE=1 ./pico-arduino/flash.sh
+    pico-arduino/SkywriterController`, remember the re-pair-after-reflash
+    caveat, then rerun the acceptance exercises — the SKYTRACE touch
+    lines answer which ZONE every tap landed in, `aw_valid=`/`aw_cnt=`
+    answer whether a rotation attempt ever produced AirWheel-valid data,
+    and `noise=`/`clip=` on both the trace and the health line surface
+    the sensor's environment health during the hover experiments. New
+    open item P3.30 (the Raspberry Pi Python driver should surface the
+    same SystemInfo byte for the P4.0 hypothesis (iii) cross-check).
+    Update (2026-11-25, P3.30 commit `1f901f7`): the Raspberry Pi Python
+    driver now surfaces the same SystemInfo health byte the Arduino side
+    has printed since P3.29 — every decoded sensor-data frame records the
+    raw byte as the `skywriter.sysinfo` module state, set before the
+    validity branches so the bit 4 EnvironmentalNoise and bit 5 Clipping
+    health bits survive frames where nothing else is valid; named bit
+    constants (SW_SYS_POSITION/AIRWHEEL/NOISE/CLIPPING/DSP_RUNNING)
+    replace the bare bit patterns in the two validity checks. The P4.0
+    hypothesis (iii) Raspberry Pi cross-check can now read the same
+    evidence on the sensor's native platform. 4 new offline tests
+    (tests/test_driver_sysinfo_python.py, the Python twin of the C++
+    test_driver_sysinfo.py) verified failing first; 152 pytest tests;
+    `run_tests.sh` green 4/4; all four sketches compile unchanged.
+    With P3.30 every §3 software item is done — the remaining open items
+    are all Phase 4 (hardware) or Phase 5 (gated on hardware), so this
+    iteration wrote the `READY_FOR_HW` marker for the P4.0 acceptance
+    run.
+    Update (2026-11-26, hardware session 6 — the P4.0 acceptance round
+    on the free-air bench, run by a person on the host; the round's
+    record is `HW_REPORT.md`, findings F19–F24). The acceptance
+    instruments delivered their verdict, and the sensor's own health
+    byte is now the case's centre of gravity:
+    - **The Clipping health bit is set on EVERY frame ever captured,
+      from the very first frame of a fresh boot (F19).** Meaning
+      datasheet-verified (Interface.pdf Table 4-10 bit 5: "the ADCs
+      are clipping" — the sensor's analog-to-digital receiver is
+      saturated); a healthy board at rest reads 0x80, this board has
+      never shown anything but 0xA0/0xB0, and PositionValid (bit 0)
+      has never been set in any frame on any build — the pointer
+      channel's input does not exist on this bench.
+    - **Supply eliminated (F21)**: 3.3 V measured at the sensor's own
+      pins after the free-air re-mount.
+    - **Mounting/environment eliminated (F20)**: the sensor isolated
+      ~6 cm from the veroboard on a non-conductive mat, wires running
+      away from the board — no change. Hover still produces zero
+      frames; close-hover motion decodes as touch only; the sensor's
+      own EnvironmentalNoise bit reads 0 during hover attempts, so the
+      sensor blames itself (clipping), not ambient noise.
+    - **Baseline-drift hypothesis (ii) REFUTED on two counts (F23)**:
+      the fresh boot's FIRST data frame (uptime ≤ 2 s, no hand near)
+      already carries clip=1 — there is no healthy period to drift
+      from — and the premise "auto-calibration is disabled" is FALSE:
+      re-reading the datasheet's calibration-command semantics
+      (§4.4.5.3 dspCalOpMode) shows the "disable auto-calibration"
+      payload both drivers send (Argument0 = 0x00, mask 0x1F)
+      actually ENABLES all five auto-calibration features (a bit
+      CLEARED in Argument0 enables the feature; only a bit SET
+      disables it) — the comment has been mislabelling the command
+      all along. Semantics correction + the genuine-disable experiment
+      opened as P3.31 (§3i).
+    - **First end-to-end acceptance PASSes (F22)**: north tap → Page
+      Up and south tap → Page Down reached the laptop — the serial
+      monitor's terminal displays the injected keystrokes as
+      ^[[5~/^[[6~ escape codes, direct evidence of the whole chain
+      (sensor → Pico decode → mapping → BLE keyboard report → host);
+      no letters typed anywhere (P3.21's fix holds on hardware). Zone
+      orientation CONFIRMED (centre/north/east/south all name the
+      right zone, all three families each, including the first north
+      doubletap code=2 capture). The west touches produced ONLY centre
+      codes — missed electrode or marginal zone, one deliberate rerun
+      pending. The fresh boot also verified P3.27 on hardware: exactly
+      one `ble_resync`/`ble_connected` pair per link, `conn=1`
+      throughout.
+    - **The Raspberry Pi cross-check is BLOCKED (F24)** — no Pi to
+      hand. It remains the decisive test between "damaged board" and
+      "Pico-side setup"; the P3.31 experiment is the last code-side
+      lever until one is available. The 2026-11-24 boot's four minutes
+      of working position (pos=83, pre-instrumentation) keeps a
+      boot-dependent intermittency alive as a possibility.
+     Update (2026-11-26, loop iteration after HW_REPORT.md round 6 — code
+     commit): the round's record is consumed into this ledger and the file
+     is removed (PROMPT.md protocol: facts live here, the file exists only
+     between the hardware loop writing it and the inner loop consuming
+     it). No NEW failure came out of the round that was not already
+     recorded here — the code-fixable lever it named is exactly P3.31,
+     and it landed in the same change:
+     - **P3.31 (auto-calibration semantics correction + genuine-disable
+       experiment build) — DONE.** The semantics were re-verified
+       first-hand against Microchip's public MGC3030/3130 GestIC Library
+       Interface Description (DS40001718E §4.4.5.3) — a bit CLEARED in
+       Argument0 ENABLES its auto-calibration feature, a bit SET DISABLES
+       it, Argument1 is the mask — confirming the round's F23 reading
+       word for word (the repo's own `datasheets/Interface.pdf` is
+       DRM-encrypted and resists text extraction, so the public document
+       was the verification source). What landed: the corrected comments
+       in both drivers (the sketch's command-4 block, the Python driver's
+       setup payload comment + debug label, `library/test.py`'s
+       configuration comment) with behaviour UNCHANGED — the legacy
+       payload (Argument0 = 0x00, mask 0x1F) still sent byte-for-byte by
+       default; the compile-time experiment variants in the sketch —
+       `SKYWRITER_CAL_DISABLE=1` (Argument0 = 0x1F, mask = 0x1F, all
+       five masked features off) and `SKYWRITER_CAL_DISABLE_IDLE=1`
+       (bit 3 only, the fallback) — OFF by default, single array name so
+       the command queue is variant-independent; the serial evidence
+       names the variant (`cal=legacy_all_enabled` / `cal=disable_all` /
+       `cal=disable_idle`) on BOTH the `sensor_ok` boot line and the
+       repeating health line, so a late-attached monitor cannot mistake
+       the experiment build for the default; flash.sh forwards both knobs
+       and folds every requested -D into ONE `compiler.cpp.extra_flags`
+       value — a build-tool DISCOVERY along the way: `build.extra_flags`
+       is the BOARD'S OWN flag slot (boards.txt gives the Pico W
+       `-DPICO_CYW43_SUPPORTED=1` through it), and overriding it — the
+       mechanism P3.29's flash.sh used for the trace switch — compiles
+       the core WITHOUT the WiFi/Bluetooth driver while arduino-cli
+       caches the broken core archive per FQBN, after which EVERY build
+       of that FQBN fails with `undefined reference to init_cyw43_wifi`
+       until `~/.cache/arduino/cores/<fqbn…>` is deleted (verified
+       empirically in this container: a fresh cache + the old mechanism
+       = guaranteed broken core; the host had survived latently because
+       its core cache was built by a property-free build first — the
+       standing gotcha is now in AGENTS.md, and repeated same-key
+       `--build-property` values are last-one-wins, so combined switches
+       must share ONE value); run_tests.sh now ALSO compiles both
+       experiment variants through the corrected slot (their `#if`
+       branches are otherwise never compiled anywhere); the binary
+       verification: default build = `legacy_all_enabled` and zero
+       SKYTRACE strings, full-disable+trace build = `disable_all` plus
+       all four SKYTRACE line formats at exactly +536 bytes (matching
+       P3.29's recorded trace overhead), idle build = `disable_idle`;
+       `specs/ble_hid.md` §6 gained the P3.31 implementation note (and
+       its P3.29 note's mechanism phrase was corrected with it). One
+       datasheet detail recorded in the sketch comment and the spec: the
+       vendor's own Appendix A "Disable" fixed command uses
+       Argument0 = 0x3F, mask = 0x3F — SIX bits, also disabling bit 5
+       (calibration triggered by AFA, the adaptive filter) — while the
+       experiment deliberately changes only the five bits the legacy
+       command already masked (one variable at a time; the 0x3F variant
+       is the third rung of the experiment ladder if 0x1F is
+       inconclusive).
+     - On hardware (the experiment, next reflash; remember the standing
+       re-pair-after-reflash caveat): flash
+       `SKYWRITER_EVENT_TRACE=1 SKYWRITER_CAL_DISABLE=1
+       ./pico-arduino/flash.sh pico-arduino/SkywriterController`,
+       forget + re-pair on the laptop, confirm the boot line says
+       `cal=disable_all`, then run the palm hover and clip watch. PASS =
+       the health line's `clip=` clears and hover produces position
+       frames (`events pos` + `hid pointer` climbing). FAIL = `clip=1`
+       still set on every frame → flash the idle-only variant
+       (`SKYWRITER_CAL_DISABLE_IDLE=1`, `cal=disable_idle`) to narrow
+       which feature poisons the baseline; still clip=1 on both → the
+       vendor-canonical 0x3F variant (including AFA) is the last
+       code-side rung, after which the damaged-board hypothesis and the
+       blocked Raspberry Pi cross-check (F24) are all that remain. The
+       round's other next steps (west-zone rerun, boot-intermittency
+       probe, post-enclosure recheck, the F24 cross-check when a Pi is
+       available) stay hardware-side, in P4.0's list.
+     Update (2026-11-28, hardware round 7 — run by a person on the host;
+     the round's record was `HW_REPORT.md`, findings F25–F28). The
+     P3.31 experiment ladder's first two rungs were flashed and tested,
+     each from a fresh power cycle with forget + re-pair after the
+     reflash (the standing caveat), and BOTH FAILED their criteria:
+     - Rung 1 (`cal=disable_all` — the sensor's five automatic
+       self-tuning features genuinely OFF, confirmed on the boot line
+       AND every health line, F25): the fresh boot's FIRST data frame
+       still reported `sysinfo=0xA0 clip=1` (F26), and the slow palm
+       descent produced 41 frames decoding as touch/gesture only
+       (button=60 wheel=12 key=12 media=4 reached the laptop — the
+       touch-channel spillover pattern of F22) with `pos=0` and `hid
+       pointer=0`, the LAST hover frame still carrying clip=1 (F27).
+       PositionValid (bit 0) has still never been set in any frame on
+       any build.
+     - Rung 2 (`cal=disable_idle`): the same first-frame verdict —
+       the boot's only frame already `sysinfo=0xA0 clip=1` — and this
+       build produced ZERO frames during its palm hover (uptime 2–14 s,
+       `ts_low` and every event counter frozen at the boot values,
+       F28). One trial per rung, and the legacy build also produces
+       zero frames for a still palm at close hover (F20), so the
+       41-vs-0 contrast is a single observation — the FAIL criterion
+       is the boot frame either way.
+     - **Verdict: auto-calibration — any single masked feature or the
+       whole suite — is ELIMINATED as the cause of the boot-time
+       receiver saturation** (the Clipping health bit is present
+       before any calibration feature could run, and turning the
+       whole suite off does not clear it). The instrument itself held
+       up: exactly one `ble_resync` + `ble_connected` pair per link
+       (`conn=1 disc=0` — P3.27's once-per-link behaviour verified
+       again) and `sensor_ok attempts=1 took_ms=29` (the boot gate
+       healthy).
+     - Per the ledger's ladder the next rung is the vendor-canonical
+       0x3F payload (Argument0 = 0x3F, mask = 0x3F — SIX bits, also
+       disabling calibration triggered by AFA, the adaptive filter;
+       the vendor's own Appendix A "Disable" fixed command), which did
+       NOT exist as a buildable variant — landed by the loop
+       iteration below as P3.32. The report's capture note for the
+       next round: attach the monitor BEFORE the palm descent so the
+       per-event SKYTRACE lines and live health lines record whether
+       ANY frame during the descent shows clip=0. The report's other
+       next steps (the boot-intermittency power-cycle probe — two more
+       boots this round, both clip=1 from the first frame — and the
+       west-zone fingertip rerun) stay hardware-side, in P4.0's list.
+     Update (2026-11-28, loop iteration after HW_REPORT.md round 7 —
+     code commit `7196712`): the report is consumed and the file
+     removed (PROMPT.md protocol — its measured facts live in the
+     entries above); its one code-side ask — the vendor-canonical 0x3F
+     rung as a flashable build — is P3.32, done in the same change (see
+     its Done entry for the details and the red→green test evidence).
+     No NEW failure came out of the round beyond the two rungs' FAILs
+     already recorded above: auto-calibration is dead as the Clipping
+     explanation, and the ladder's remaining rung awaits its flash.
+     `bash run_tests.sh` green 4/4, 160 pytest tests; all four Pico W
+     builds compile (the default plus three experiment variants, 22 %
+     flash / 34 % RAM, unchanged). The remaining open items are all
+     hardware-side (P4.0 and its probes), so this iteration writes the
+     `READY_FOR_HW` marker with the 0x3F experiment as the next round's
+     first test.
+     Update (2026-11-28, loop iteration 2 — independent verification
+     and a loop-harness hazard observation; no product-code change).
+     The iteration that landed P3.32 was interrupted mid-protocol and
+     auto-snapshotted by the loop, then RESUMED by its pending
+     background notification while iteration 2 was already running —
+     and it finished the whole protocol concurrently: it reset the
+     automatic-snapshot commit away, committed the code properly as
+     `7196712`, closed the ledger as `b79baf3` (the P3.32 Done entry
+     plus the update above), removed `HW_REPORT.md` and wrote the
+     `READY_FOR_HW` marker. Iteration 2 deliberately kept read-only
+     until that writer finished, then independently verified the
+     outcome: `bash run_tests.sh` green 4/4 (160 pytest tests; every
+     Pico W compile job green — the controller's default build plus
+     its three experiment variants, and all three example sketches);
+     the discarded snapshot commit's code content is byte-identical to
+     what `7196712` committed (only the ledger entry and the report
+     removal differ, so the verification ran against exactly the code
+     that landed); the P3.32 Done entry and the marker's T1–T4 test
+     list match the report's own next steps; the working tree is
+     clean. The overlap itself is a real hazard of the loop's
+     architecture (two writers, one tree — nothing collided only
+     because iteration 2 happened to be read-only at that moment):
+     opened as W9 in Phase 2 below, with its fix sketch and the
+     safe-moment constraint (never edit `ralph.sh` while a loop run
+     is live).
+     Update (2026-11-28, hardware round 8 — run by a person on the
+     host; the round's record is `HW_REPORT.md`, findings F29–F31).
+     The marker's three tests all ran, in order:
+     - T1 (F29): with the vendor-canonical disable running
+       (`cal=disable_afa` named on every line), the fresh boot's
+       FIRST data frame still carried `sysinfo=0xA0 clip=1`, and the
+       palm hold produced ZERO frames in the captured window. The
+       code-side calibration ladder is EXHAUSTED — every
+       combination the vendor documents has now been measured
+       failing on this bench — and the damaged-board hypothesis
+       stands, with ONE new code-side lever still untried: the AFE
+       receive gain (P3.33, §3k).
+     - T2 (F30): Outcome B. Three more fresh boots, captured via a
+       NEW method (the monitor restart-loop — see AGENTS.md's new
+       gotcha): every boot's first captured line (uptime 4 s, the
+       monitor reconnecting ~2 s after power-on) shows `frames
+       sensor=1` with `sysinfo=0xA0 clip=1` — the boot frame's own
+       verdict. Eight boots across rounds 6–8, none ever showing
+       the healthy `sysinfo=0x80`.
+     - T3 (F31): PASS — the west zone names itself correctly on all
+       three touch families (tap code=8, doubletap code=3, hold
+       code=13); round 6's west anomaly was finger placement, not
+       hardware. The touch channel and all five electrodes are
+       demonstrably healthy — the fault is confined to the position
+       channel (PositionValid never set in any frame on any build)
+       and the Clipping bit. Incidental: the round's west testing
+       produced exactly ONE `other` frame (all-zero snapshot, full
+       26-byte read) — a data point for the P4.1 framing question,
+       not a new fault.
+     What the round opened next (the human's own hypotheses,
+     verified against the vendor documentation BEFORE being
+     accepted into the ledger — the F-numbering and detail live in
+     the round's report):
+     - The sensor's receive gain IS runtime-settable (verified in
+       the text-extractable chip datasheet: each of the five
+       receive channels is signal-matching offset → programmable
+       gain amplifier → dedicated ADC; Set_Runtime_Parameter
+       carries an AFE category; Microchip's Aurea tool exists for
+       AFE parameterisation). Neither driver has EVER set gain —
+       both send the identical four-command bring-up — so the
+       sensor runs factory AFE defaults everywhere. A
+       gain-reduction experiment is the strongest remaining
+       code-side lever: opened as P3.33 (§3k).
+     - The datasheet also records that the sensor auto-hops its
+       transmit carrier over 44–115 kHz, choosing the quietest
+       frequency — so the "Bluetooth GHz aliasing" idea is
+       physically dead; the radio's only plausible path is
+       conducted noise on the 3V3 rail, which the round's first
+       next-step test (bench 3.3 V supply for the sensor, common
+       ground) isolates for FREE with no code change. The BLE-off
+       serial-only build is CONDITIONAL on that test showing a
+       change (clear clip on bench supply → the rail is the story
+       and the BLE-off build names the culprit, radio vs Pico
+       regulator; no change → rail AND radio eliminated together
+       and the build is unnecessary).
+     - The transfer (TS) line hypothesis is REFUTED by existing
+       counters (ts_low=1 per boot, ~40 across a whole palm
+       descent; the line idles as an input between frames) — no
+       test warranted, no item opened.
+     The one observation every hypothesis must survive: the
+     2026-11-24 boot's ~4 minutes of working position on this same
+     bench with the radio running — so the fault, if real, is
+     marginal or intermittent, not absolute. Every next test is
+     judged over multiple boots, and any live clip=0 is followed
+     immediately by a hover for position on that boot.
+     Update (2026-11-30, hardware round 9 — run by a person at the
+     bench; the round's record is `HW_REPORT.md`, findings F32–F33,
+     appended to the unconsumed round-8 report). The marker's H1
+     ran in its canonical form: the sensor's VCC moved from the
+     Pico's 3V3 to a bench supply (3.3 V, 120 mA limit, common
+     ground; the Pico stayed on its own regulator, so both the
+     regulator and the radio's current spikes left the sensor's
+     supply path), same `cal=disable_afa` build, no reflash.
+     Result: FAIL, on both forms of evidence — nine fresh boots,
+     every one showing the Clipping bit on its FIRST frame (now
+     seventeen boots across rounds 6–9 without a single healthy
+     `0x80`), and palm hovers on bench power produced ZERO frames
+     with no live clip=0 ever appearing. Conducted rail noise is
+     ELIMINATED, and with it the radio's only plausible coupling
+     path (aliasing was already physically dead — the sensor
+     auto-hops its 44–115 kHz carrier). Per the marker's branch
+     logic H2 is SKIPPED (the capacitor and BLE-off builds were
+     conditional on H1 showing a change). The eliminated list is
+     now: supply voltage, mounting, baseline drift, calibration in
+     all four vendor combinations, the transfer line, radio
+     coupling, the power rail. Exactly two suspects remain: the
+     AFE receive gain (H3, P3.33 — the inner loop's next code
+     item) and the board itself (H4, the F24 Raspberry Pi
+     cross-check — UNBLOCKED IN PROGRESS: the human moves to the
+     Pi next, wiring and procedure recorded in the report's
+     next-steps; the sensor's internal firmware is NOT touched
+     for it — never run `firmware/update.py` for this test).
+     Honest reading of the direction: clipping from the first
+     frame of every boot, on a clean external supply, with the
+     touch electrodes proven healthy, increasingly resembles a
+     fault inside the sensor's own front end or its stored
+     parameters — the Pi test convicts or acquits.
+      Update (2026-11-30, loop iteration after HW_REPORT.md rounds 8+9 —
+      code commit `0226fb2`): the file is consumed and removed (PROMPT.md
+      protocol — its measured facts were already recorded in the entries
+      above by the hardware rounds; this entry is the loop's answer).
+      The report's two code-side asks both landed in the same change:
+      - **P3.33 — the AFE (Analog Front End) receive-level experiment
+        build — DONE** (see its Done entry for the details and the
+        red→green test evidence). The extraction was done first-hand
+        against the vendor's PUBLIC interface guide (DS40001718E,
+        downloaded and decoded in this container — the repo's own
+        Interface.pdf is DRM-locked): the AFE category's runtime knobs
+        are the five per-electrode SIGNAL-MATCHING parameters afeRxAtt
+        (IDs 0x50–0x54, one 8-bit value each); there is NO separate
+        "gain" parameter and NO documented factory defaults, so the
+        experiment build MEASURES the board's current values first
+        (Request_Message read-backs → the `SKYSTATE afe_rxatt` baseline
+        line — itself evidence for the damaged-stored-parameters
+        hypothesis) before writing the knob's value to all five
+        electrodes. Runtime-only: the Make Persistent command (0xFF00)
+        is never sent. The knob is VALUE-selectable
+        (`SKYWRITER_AFE_RXATT=<0..255>`, validated by flash.sh) because
+        the vendor documents no gain-step ladder either — the 8-bit
+        range itself is the ladder, and the health line's `clip=` bit
+        is the instrument.
+      - **`examples/sysinfo_test.py`** — the Raspberry Pi cross-check
+        instrument the report's next-steps asked for (H4, the ACTIVE
+        test): prints `skywriter.sysinfo` with the noise/clipping bits
+        decoded per event on the sensor's native platform, with the
+        report's honest warnings built into its banner (values update
+        only when frames arrive — exercise the sensor while it runs;
+        never `firmware/update.py`). 3 source pins keep it that way.
+      - One DISCOVERY from the same document extraction, recorded in
+        the sketch comment and opened as P3.34 (§3l): the leading
+        `0x10` byte both drivers have been calling a "control write" is
+        the message frame's own SIZE byte (0x10 = 16 bytes; the
+        vendor's Request_Message examples open with 0x0C = 12, their
+        own length). The wire bytes were always correct — only the
+        label was wrong. The sketch's inline comment is corrected
+        already; P3.34 carries the remaining naming/prose tidy-up.
+      - Environment note for the harness: this session's container
+        lacked the host C++ compiler for the replay adapter and needed
+        `pip install --user --break-system-packages ziglang` (the
+        fallback `tests/adapters_cpp.py`'s own docstring documents);
+        fresh containers may need it again. 173 pytest tests;
+        `bash run_tests.sh` green 4/4; all five Pico W builds compile
+        (default + three calibration variants + the new AFE rung, all
+        at 22 % flash / 34 % RAM; binary-verified: the default build
+        contains ZERO AFE code and names itself `afe=factory`, the
+        experiment build carries the read-back line and names its
+        rung). The remaining open items after this iteration: W9 (the
+        loop-harness overlap guard, the first open SOFTWARE item — its
+        `ralph.sh` part is operator work and can never be landed from
+        inside a live run) and the Phase-4 hardware items, so this
+        iteration writes the `READY_FOR_HW` marker with the AFE
+        experiment and the Pi cross-check as the next round's tests.
+     Update (2026-12-05, hardware round 10 — run by a person on a
+     Raspberry Pi 2; the round's record is `HW_REPORT.md`, findings
+     F34–F35). **THE F24 CROSS-CHECK RAN AND DELIVERED ITS VERDICT:
+     the board is damaged. The clipping case is CLOSED.** On the
+     sensor's native platform (Pi 2, fresh Raspbian trixie, the
+     stock Python driver, the loop's `examples/sysinfo_test.py`
+     instrument, the original HAT's own wiring positions,
+     `i2cdetect` showing the sensor at 42): touch/tap/double-tap
+     events fired with CORRECT zone decoding (centre, north, west,
+     east — matching the Pico bench's T3 PASS), **every frame's
+     health byte read `sysinfo=0xA0` — Clipping set, identical to
+     every Pico capture** — and **zero position events despite
+     deliberate slow hovers**: the pointer channel does not exist
+     on the Pi either. Per the verdict the round-9 report defined
+     in advance, this closes the case: the Pico-side setup is
+     formally eliminated (different host, different driver,
+     different power, no radio involved — same fault), the one
+     common factor since round 5 is the board itself, and **the
+     project's sensor needs replacing**. The elimination chain is
+     closed end to end: supply (F21), mounting (F20), drift (F23),
+     calibration in all four combinations (F25–F29), the transfer
+     line, radio coupling, the power rail (F32/F33), and now the
+     host platform (F34). The 2026-11-24 four-minute position
+     window closes as a footnote consistent with the verdict: a
+     marginal front end that briefly held its operating point,
+     never reproduced across the seventeen-plus boots that followed
+     on either platform. Also recorded (F35): the
+     EnvironmentalNoise bit's first-ever observation (`0xB0`
+     during active touching on the Pi bench — the noise bit CAN
+     fire; the earlier always-zero readings were the Pico bench,
+     not a dead bit), a bench note that does not change the
+     verdict. Bench-reproduction notes are in the report and
+     AGENTS.md (fresh trixie needs apt `python3-setuptools` +
+     `python3-rpi.gpio` — Python 3.13 removed distutils and no
+     longer bundles setuptools; the current work lives on the
+     `loop-2` branch, so an older clone predates the sysinfo
+     instrument). Consequences for the open items: P4.0's pointer
+     gate is now CONVICTED as board hardware damage — blocked on a
+     replacement sensor, not on diagnosis; the P3.33 AFE
+     experiment's hardware judgement is now OPTIONAL (a stopgap
+     and a root-cause detail — its read-back line would show
+     whether the stored per-electrode values are wild — but it no
+     longer decides anything); and the Pi 2 bench stays intact as
+     the reference platform to capture a healthy board's
+     `sysinfo=0x80` when the replacement arrives.
 - **Script invocation**: run the scripts as `bash ralph.sh` /
   `bash run_tests.sh` — their executable bit could not be set in this
   environment (`chmod` is blocked); run `chmod +x ralph.sh run_tests.sh`
@@ -514,6 +1109,39 @@ docker run -it --rm \
       bash ralph.sh` — confirm the agent commits, logs land in `logs/`, marker
       files stop the loop. Fix any friction found.
 - [x] W8 → done, moved to the Done section below.
+- [ ] W9 **Guard against overlapping loop iterations** (opened
+      2026-11-28 by loop iteration 2 — an OBSERVED hazard, not a
+      hypothesis; see the status snapshot's iteration-2 update).
+      What happened: the iteration that landed P3.32 had its turn end
+      mid-protocol with (evidently) a pending background notification;
+      `ralph.sh` treated the turn end as iteration completion —
+      automatic-snapshot commit, next iteration launched — and the
+      pending notification later RESUMED that session, which then
+      finished its whole protocol (reset of the snapshot commit, code
+      commit `7196712`, ledger commit `b79baf3`, `HW_REPORT.md`
+      removal, marker write) WHILE iteration 2 was already running
+      against the same working tree. Nothing collided only because
+      iteration 2 was read-only at that moment; an iteration
+      following its protocol normally (take the first open item,
+      edit `fix_plan.md`) would have collided with the resumed
+      writer. The guard, when landed:
+      - `PROMPT.md` Rules addition (SAFE to edit at any time — each
+        iteration reads the file fresh at launch): (a) never end the
+        turn while a background command is pending — run long
+        verifications in the foreground and wait for them; (b)
+        re-check `git log --oneline -3` and `git status` immediately
+        before ANY edit to the shared files (`fix_plan.md`,
+        `HW_REPORT.md` consumption, the marker files) and adopt
+        whatever state is found — a previously interrupted iteration
+        may be completing concurrently.
+      - `ralph.sh` comment note recommending a short grace wait
+        after `opencode run` exits before snapshotting: OPERATOR
+        work, never loop work — NEVER edit `ralph.sh` while a loop
+        run is live (bash re-reads scripts incrementally; a mid-run
+        edit can corrupt the running loop). Land it between runs.
+      Picked up by the next inner-loop run: the hardware round
+      writes `HW_REPORT.md`, `ralph.sh` clears the marker on its next
+      start, and W9 is then the first open software item.
 
 ## Phase 3 — Implementation (order is deliberate: test harness first)
 
@@ -576,204 +1204,331 @@ new leading suspect H7)
 - [x] P3.24 → done, moved to the Done section below.
 - [x] P3.25 → done, moved to the Done section below.
 
+### 3g — Post-supply items (opened 2026-11-19 from hardware session 5;
+evidence and verdicts in P4.0a's and P4.3's session-5 updates and the
+round's `HW_REPORT.md`)
+
+- [x] P3.26 → done, moved to the Done section below.
+- [x] P3.27 → done, moved to the Done section below (commit `b5e5a49`).
+- [x] P3.28 → done, moved to the Done section below.
+
+### 3h — Acceptance-run items (opened 2026-11-25 from the first P4.0
+acceptance session; evidence in P4.0's 2026-11-25 update)
+
+- [x] P3.29 → done, moved to the Done section below (commit `672e128`).
+- [x] P3.30 → done, moved to the Done section below (commit `1f901f7`).
+
+### 3i — Front-end saturation items (opened 2026-11-26 from hardware
+session 6's clipping evidence; see P4.0's session-6 update and the
+round's `HW_REPORT.md` F19–F24)
+
+- [x] P3.31 → done, moved to the Done section below.
+
+### 3j — Post-experiment items (opened 2026-11-28 from hardware round
+7's two FAILs; see the status snapshot's round-7 update and the
+round's `HW_REPORT.md` F25–F28)
+
+- [x] P3.32 → done, moved to the Done section below (the
+      vendor-canonical 0x3F rung as a flashable build).
+
+### 3k — Receive-gain items (opened 2026-11-28 from hardware round
+8's ladder-exhausted verdict and the human's bench hypotheses; see
+the status snapshot's round-8 update and the round's
+`HW_REPORT.md` F29–F31)
+
+- [x] P3.33 → done, moved to the Done section below (commit `0226fb2`).
+      The item's premise was refined by its own first-bullet extraction
+      (recorded in the Done entry): the public interface guide's AFE
+      category exposes no separate "gain" parameter and no documented
+      gain-step ladder — the receive-level knobs ARE the five
+      per-electrode signal-matching values (afeRxAtt, IDs 0x50–0x54,
+      8-bit), with no factory defaults documented anywhere, so the
+      landed experiment MEASURES the board's current values first and
+      its knob is VALUE-selectable (`SKYWRITER_AFE_RXATT=<0..255>`)
+      rather than a fixed "reduced step".
+
+### 3l — Framing-label items (opened 2026-11-30 by the P3.33 document
+extraction; see the status snapshot's 2026-11-30 loop-iteration update)
+
+- [ ] P3.34 **Comments-only: the "0x10 control write" label is the
+      message frame's own Size byte.** Discovered while extracting the
+      AFE facts from the vendor's public interface guide
+      (DS40001718E): every Set_Runtime_Parameter example in the
+      vendor's own Appendix A opens with 0x10 = the frame's LENGTH
+      (16 bytes), and every Request_Message example opens with 0x0C =
+      its length (12 bytes) — the first byte of every sensor message
+      frame is its own Size byte, exactly as the frame-format tables
+      describe it. The WIRE BYTES both drivers send were always
+      correct; only the LABEL is wrong, and it misleads (a reader
+      assumes a command byte, then cannot see why the AFE read-back
+      opens with 0x0C). The sketch's inline comment at
+      `Wire.write(SW_CONTROL_WRITE)` is corrected already (P3.33's
+      commit); what remains:
+      - the sketch constant's NAME (`SW_CONTROL_WRITE`) and the
+        "0x10 control write" phrasing in the sketch header comment and
+        `tests/test_firmware_sketch.py`'s docstrings/prose;
+      - the Python driver's four `write_i2c_block_data(SW_ADDR, 0x10,
+        …)` calls in `library/skywriter/__init__.py` carry the bare
+        literal with no explanation — give them the same
+        size-byte comment;
+      - behaviour UNCHANGED everywhere (comments and identifier names
+        only — the value 0x10 keeps flowing to the bus byte-for-byte),
+        tests updated with the corrected prose, `bash run_tests.sh`
+        green.
+
 ## Phase 4 — Outer hardware loop (host-side; container cannot verify)
 
 The container can *write* these files but only the host can *run* them. Each
 item names what needs the Pico W plugged in.
 
-- [ ] P4.0a **GATE — no input reaches the laptop since the permanent rewiring
-      (hardware session 3, 2026-11-16)**: the Bluetooth link is up and the
-      serial monitor shows no error, but no pointer movement, click, tap,
-      scroll, key or media key arrives at the laptop. Session 2 had single and
-      double clicks working, so this is a total loss of input, not a tuning
-      problem. It blocks P4.0 (its diagnosis cannot start while nothing is
-      sent), P4.5 and AC-BLE-08.
-      Known so far:
-      - The Bluetooth start-up runs only after all four sensor configuration
-        commands are acknowledged (`configure_sensor()` in
-        `SkywriterController.ino` loops forever otherwise). So on this boot the
-        I2C data wires, the sensor's power and the reset pulse on GPIO 10
-        worked.
-      - That acknowledgement check drives the transfer (TS) line itself and
-        never reads the sensor's data-ready signal, so it does NOT show that the
-        sensor's signal reaches the Pico. The data-ready input is TS on GPIO 9
-        (`SKYWRITER_PIN_TS`).
-      - Nothing in the sketch prints when a frame read fails or returns nothing,
-        so a quiet console proves nothing yet.
-      - Unplugging the Pico (a full power cycle) did not change the behaviour
-        (2026-11-17). The firmware has not been reflashed since session 2.
-      - All sensor-to-Pico wires moved from the breadboard to veroboard (on or
-        before 2026-11-16). This is the only physical change reported. A
-        veroboard joint can bridge two neighbouring pins, cold or crack, or put
-        a wire on the wrong pin, and breadboard contacts never did that.
-      - Static wiring checks, all passing (2026-11-17, reported by the user):
-        each signal reaches its intended Pico pin (SDA GP4, SCL GP5, TS GP9,
-        RESET GP10); no solder bridges between signal wires; no bridging
-        between rails; the sensor is supplied from pin 36 and reads 3.3 V at the
-        sensor end of the supply wire; the lines idle near 3.3 V with the
-        multimeter on the 3V3 reference. The pull-up resistors are soldered on
-        the veroboard between 3V3 and each signal's rail. Measured 2026-11-17
-        with the multimeter, board powered off: SDA 4.69 kΩ, SCL 4.67 kΩ,
-        TRFR 10.00 kΩ, RESET 10.00 kΩ (see HW_REPORT.md section 5, step 1). These checks do not show joint quality or the
-        sensor's signal behaviour, so the wiring is not eliminated.
-      - Input has typically been absent since the first breadboard attempt. The
-        known exceptions are the session 2 clicks and the "N" of 2026-11-17, so
-        the fault looks intermittent rather than total.
-      - The "N" is the P3.21 symptom on the board: a north tap sent as raw
-        keyboard code 78, which the keyboard library types as "N". So the
-        sensor-to-keyboard path worked at least once. The user also reported a
-        "select all" at the same moment; its cause is not known.
-      - The sketch's sensor acknowledgement retries each command up to 10 times
-        and always releases the transfer line, so a bus that is only sometimes
-        reliable can still pass boot (the Bluetooth link came up).
-      Candidate causes (none confirmed). Ranking revised 2026-11-17 after the
-      static wiring checks passed: wiring (H3) is no longer the leading
-      suspect, but it is not eliminated (joint quality and a fault that shows
-      only under flexing cannot be seen statically). No single cause leads now;
-      the firmware and sensor-side causes (H1, H2, H4) need the counters (P3.22)
-      to separate them. H1 turns any failed read into a silent stall whatever
-      the root cause, so P3.23 is needed either way.
-      - H1 — transfer line left LOW (code-traced). In
-        `arduino/Skywriter/skywriter.cpp` `poll()`, a read that returns fewer
-        than 4 header bytes takes an early `return` (lines 41–43) before the
-        transfer line is released (lines 73–74). With TS held LOW the sensor's
-        data buffers stay pinned (P3.11d's note), so nothing new arrives. The
-        same early return can repeat on every later poll, so the link stays up
-        and nothing is printed. The Python driver had the same class of defect
-        and fixed it in P3.11d; the Arduino driver never got that fix. Contrast
-        the boot path:
-        it retries each acknowledgement up to 10 times and always releases the
-        line. `poll()` has no release on a failed read, so the line stays low
-        until a later read succeeds.
-      - H2 — transfer line floats (code-traced). The pin loses its pull-up
-        early: the sketch's own acknowledgement path releases it as plain INPUT
-        (sketch lines 174–175) at boot, and `poll()` does the same after every
-        transfer (library line 74). The Python driver restores the pull-up on
-        release (`library/skywriter/__init__.py`, line 534). So a loose or
-        disconnected TS wire reads at random and can trigger the H1 path. This
-        reopens the P3.19 decision. The 10 kΩ pull-up soldered from TRFR to 3V3
-        (2026-11-17) holds the line high while its joint is good, so H2 is less
-        likely unless that joint fails.
-      - H3 — wiring after the veroboard move: a solder bridge between
-        neighbouring pins, a cold or cracked joint, a wire on the wrong pin, or
-        missing pull-ups. Demoted 2026-11-17: pins, bridges and rails pass the
-        static checks, and the external pull-ups are soldered on the veroboard
-        (4.7 kΩ on SDA and SCL, 10 kΩ on TRFR and RESET). The Pico's own I2C
-        pull-ups are weak (tens of kilohms; SDA at `Wire.cpp` line 129), so the
-        external ones matter. Not eliminated: a cold or cracked joint passes a
-        static check and shows only under flexing (T6).
-      - H4 — the sensor restarted and lost its configuration. The sketch sends
-        the four configuration commands once, from `setup()`, and never again,
-        so a power or reset-line glitch would leave the sensor unconfigured.
-        Session 2 printed a `sensor_firmware` line mid-log, after the connection
-        lines; check whether that was a sensor restart.
-      - H5 — the Pico W itself reset (brownout from loose power wiring). A new
-        `SKYWRITER-HID boot` line shows it if the monitor stayed attached;
-        otherwise the serial connection drops.
-      - H6 — events dropped, or the laptop reading a different input device. The
-        sensor callbacks drop events while the link is closed
-        (`sensor_events_dropping_unconnected`).
-      - H7 — the 132-byte over-read desynchronises the sensor's message
-        framing (code-traced; NEW leading suspect, 2026-11-18). The
-        Arduino driver's poll() clocks a single 132-byte read (the
-        P3.11b request) while a sensor data frame is 26 bytes long, so
-        the host asks for 106 bytes past the end of the message. What
-        the sensor serves there is undefined — the P4.1 note has carried
-        this exact worry, unconfirmed on hardware, since P3.11b. If the
-        sensor serves the start of the next queued message there, its
-        internal read pointer is left mid-frame and EVERY later read
-        starts inside a frame, so the header's identity byte never lands
-        on 0x91/0x15/0x83 — exactly the other=100 %-from-the-first-poll
-        signature the 2026-11-18 capture shows. It also explains the
-        intermittent history (sessions 1–2's occasional valid frames =
-        lucky realignment when a read drained the queue onto a boundary)
-        and why boot always passes (the acknowledge path reads exactly
-        26 bytes). The Python reference driver never over-reads: 26
-        bytes first, then continuation reads sized from the frame's own
-        Size field (P3.11c).
-      Tests, cheapest first (human unless marked):
-      - T0 — power OFF, multimeter in continuity mode. Check each sensor pin
-        against the Pico pin the sketch uses: SDA to GP4 (physical pin 6), SCL to
-        GP5 (pin 7), TS to GP9 (pin 12), reset to GP10 (pin 14), sensor supply to
-        the 3.3 V pin (pin 36), and GND to a GND pin. Then check that no two
-        signal wires touch (a bridge) and none touches the 3.3 V or GND rail.
-        Wiggle each joint while listening: a cold joint beeps on and off. Before
-        powering the board, confirm the sensor is supplied from pin 36, not the
-        5 V pin (pin 40); the RP2040's GPIO pins are not 5 V tolerant. Write down
-        the wire list: sensor pin, Pico pin, and what changed in the rewiring.
-      - T1 — power ON, sketch running, multimeter in DC volts, one probe on one
-        pin at a time, from each signal to GND. SDA and SCL should idle near
-        3.3 V (the bus pull-ups). Reset is driven high by the Pico, so it should
-        read near 3.3 V. TS is expected to read high most of the time; a reading
-        that wanders means it is floating (H2). Near 0 V on any line = held low
-        or shorted (H1, or H3). If the meter has MIN/MAX, it may catch brief dips
-        on TS; a MIN that never leaves the high level suggests the sensor is not
-        signalling at all. Its absence proves nothing.
-      - T3 — full serial log with the logger already running when the board
-        boots (the port re-appears after a reset, so the logger must reopen it).
-        Look for the boot line, `sensor_ok`, `hid_started`, any
-        `sensor_config_failed`, a second `boot` line (H5), a mid-run
-        `sensor_firmware` line (H4), and `sensor_events_dropping_unconnected`
-        (H6).
-      - T4 — on the Linux laptop, `hid-recorder` (hid-tools) or `evtest` on the
-        Skywriter's input device, during a still hand, one slow swipe and one tap
-        per zone. No reports at all = link or host (H6). Reports present but no
-        cursor = a host-side setting. Reports present = the Pico sends, and the
-        fault is in what it sends.
-      - T5 — the main instrument now (no oscilloscope): the P3.22 counters, with
-        the monitor running. Look at short reads as a share of all polls, TS-low
-        polls as a share of all polls, frames read per second near the sensor's
-        rate, firmware frames (a new one means the sensor restarted), and uptime
-        (a reset shows as uptime dropping to zero). Needs P3.22 flashed.
-      - T6 — power ON, gently, after T0 and T1 pass, with P3.22 flashed: flex
-        each joint and wire in turn while watching T5. If the counters change at
-        the moment one joint moves, that joint is the fault.
-      Update (2026-11-17): the loop's code parts are landed (commit
-      `1c8bbb2`) — P3.22's `SKYSTATE health` counters (T5's instrument)
-      and P3.23's always-release + pull-up restore (removes H1 and H2's
-      silent-stall behaviour outright). Flash the diagnostic build with
-      `./flash.sh SkywriterController` from the `pico-arduino` folder and
-      run T3/T4/T5/T6 below; H1/H2 can no longer explain a quiet console
-      — if input is still absent with the counters green, H3/H4/H5/H6
-      are what remain, and the counters separate them.
-      Update (2026-11-18): the counters ran (see the capture update above)
-      and H1/H2/H5/H6 are out; H7 leads. The next loop's code work is
-      P3.24 (the unknown-frame content snapshot — the missing evidence)
-      and P3.25 (the read-protocol fix). After flashing that build, rerun
-      T5: the prediction to confirm or refute H7 is `frames sensor`
-      climbing at roughly the poll rate with `other` near zero, and
-      pointer/touch input reaching the laptop; if `other` persists, the
-      P3.24 snapshot names the content instead of the counters guessing.
-      Update (2026-11-19): P3.24 and P3.25 are LANDED (commit `2267497`)
-      — flash `./flash.sh SkywriterController` from the `pico-arduino`
-      folder and rerun T5 from power-up. The prediction stands as
-      written. If `other` persists, the health line now shows the
-      content: `other_snap=` first 8 bytes + `other_read=` actual count —
-      a 0x91 visible at a shifted offset = residual misalignment (the
-      sensor's read-pointer question becomes P4.1's); all 0x00 = padding
-      on empty reads, so run the supply-wire discriminator (disconnect
-      the SENSOR end of the 3.3 V supply wire with the Pico running: a
-      real TS-to-ground short keeps TRFR at ~0 V, a healthy line floats
-      to ~3.3 V through the pull-up) before re-soldering anything; all
-      0xFF = a wedged slave, power-cycle the sensor and retest; a known
-      identity with `other_read=` under the promised Size = the sensor
-      stopped serving mid-message (P4.1's continuation question). Then
-      gesture over the board: pointer, taps, AirWheel — the original
-      P4.0 acceptance run.
-      Closure: the tests that apply (T0–T6) recorded with their logs in
-      `HW_REPORT.md`; one root cause named and linked to its fix (P3.23 for H1;
-      a veroboard repair for H3; a new item for H4–H5 if confirmed); then P4.0
-      resumes. Do not retune `GAIN` or `JUMP_THRESHOLD` for
-      this symptom: it is not a tuning problem.
-
+- [x] P4.0a → done, moved to the Done section below.
 - [ ] P4.0 **GATE — haphazard pointer (first finding of hardware session 1,
       2026-11-08)**: the Skywriter pairs and reacts, but the cursor motion,
       clicks and scrolling seemed haphazard and incoherent, so it is not yet
       usable as a mouse. Blocks P4.5 (feel tuning) and the AC-BLE-08 smoke
       test. Needs a person at the board: the loop can prepare the capture
       tooling (P4.1) but cannot close this item alone.
-      Blocked by P4.0a: since the permanent rewiring (session 3, 2026-11-16) no
-      input reaches the laptop, so none of the diagnosis steps below can run yet.
+      Update (2026-11-24): P4.0a is RESOLVED — the sensor streams and
+      input reaches the laptop (the fault was physical: a part-broken
+      solid-core 3V3 feed wire, replaced on the bench; see P4.0a's
+      Done entry and `HW_REPORT.md` F16). This acceptance run is
+      unblocked; run it on the current build with NO reflash (keeps
+      the laptop's fresh pairing). Fold in the fresh counter
+      observations: position events fire (pos=83) but
+      `hid pointer=0` so far — the hand was still, so confirm pointer
+      reports with a deliberate MOVING hover; AirWheel is untested
+      (`events wheel=0` — the wheel reports seen come from the §6
+      touch-hold auto-scroll rows); compare a sustained hover's frame
+      rate against the ~200/s expectation.
+      Acceptance session 1 (2026-11-25, current build `2267497`, ~9 h
+      uptime, link held conn=5 disc=0 throughout — its longest run on
+      record; the transfer accounting stayed exact the whole session,
+      e.g. ts_low 506 = sensor 482 + other 24). Three exercises; the
+      counters cannot separate the rotation and tapping exercises
+      inside the active window, so their deltas are reported together:
+      - **Still hand (30 s): completely quiet.** Zero data-ready
+        pulses, zero frames, zero events, zero reports — no noise, no
+        jitter, no stuck buttons. Hypothesis (a) is dead for the still
+        case: a still (or absent) hand generates nothing at all. It
+        also settles the frame-rate question: the host-facing output
+        is EVENT-DRIVEN — the earlier "~200/s streaming" expectation
+        described the sensor's internal sensing rate, not the bus
+        (2026-11-24's activity bursts ran 5-20 frames/s; a still hand
+        sends nothing).
+      - **Rotation in the air + tapping all six edges (the active
+        window): touch +24, button transitions +42, everything else
+        FROZEN** — zero AirWheel events (`events wheel=0` still),
+        zero wheel reports, zero keyboard events, zero media events,
+        position events frozen at 83.
+        - AirWheel: the sensor configuration is now verified against
+          the vendor's own table — the sketch's AirWheel-enable
+          payload (0xA2/0x90, args 0x20/0x20) is byte-identical to
+          Interface.pdf's own "AirWheel Enable" command listing, and
+          the data-output mask 0x1F includes bit 3 (AirWheel) and
+          bit 4 (position). The datasheet's activation rule:
+          "continuously performed circles inside the sensing area",
+          recognized "after at least one quadrant of a circle". The
+          touches firing during the attempt mean the fingers were in
+          TOUCH range and the touch recognizer took over. Next
+          technique: hover over the centre WITHOUT touching and
+          rotate one full continuous circle — the goal is a rotation
+          with `events touch` staying frozen. Interpretation note
+          from the interface guide: while AirWheel is enabled and
+          active the sensor disables position output, so frozen pos
+          during a WORKING rotation is expected — frozen pos alone is
+          not evidence of AirWheel.
+        - Edge taps: no touch event with a north/south zone
+          dispatched in ANY family — a north/south tap would send
+          Page Up/Down (key), a hold would auto-scroll (wheel), a
+          doubletap would track-skip (media); all three counters are
+          frozen. The rows and the keyboard path are replay-proven
+          (fixtures F28/F29 + the P3.21 fix), so the gap is upstream:
+          the taps did not land (or did not classify) as north/south
+          touches — the 6-pin Skywriter's edge zones are only
+          millimetres wide, making missed taps the leading suspect,
+          board orientation second. The aggregate counters cannot
+          separate those: run the per-edge laptop-side check (one
+          physical edge at a time, evtest or hid-recorder, note which
+          action fires), and P3.29 adds the device-side per-event
+          evidence line.
+      - **The pointer is STILL the unproven channel** — no
+        hover-MOVING exercise happened this session. It remains the
+        top item: hold a hand a few centimetres up and move it;
+        expect `events pos` AND `hid pointer` climbing together.
+      Acceptance session 1, second exercise (2026-11-25, same boot,
+      ~9.3 h uptime): **tight circles in both directions at various
+      hover heights — and the sensor sent NOTHING: zero data-ready
+      pulses in 40+ s** (ts_low, frames, touch and pos all frozen).
+      This reframes the AirWheel question: the sensor is not
+      registering hover-range presence AT ALL, so no recognition
+      (AirWheel or otherwise) can even begin. The pattern across all
+      sessions: touch-range activity always registers (700+ touch
+      events); hover-range recognition has produced events exactly
+      ONCE — the first ~4 minutes of the 2026-11-24 boot (pos=83 +
+      gest=1, likely whole-hand motion) — never again in 10+ h; both
+      deliberate hover exercises (rotation at touch range → touches;
+      rotation at hover range → silence) produced zero position or
+      gesture events. Hypotheses, in test order:
+      - (i) **The tested motion is below the sensor's hover-detection
+        envelope** — a fingertip making tight circles is a small
+        target; the one working window was likely whole-hand
+        movement. Discriminator: flat OPEN PALM, slow sweeps and
+        circles at 2-10 cm — watch `events pos` (this doubles as the
+        pointer test: expect `hid pointer` climbing too).
+      - (ii) **Baseline drift with auto-calibration disabled** (the
+        sketch sends the Python driver's default
+        disable-auto-calibration command): long-range approach
+        detection is the first function to go deaf when the baseline
+        drifts while short-range touch keeps working — matching the
+        observed pattern IF the palm test also fails. Discriminator:
+        power-cycle the Pico (safe now — the supply is fixed and the
+        bond survives power cycles, AC-BLE-06 officially passed;
+        expect `sensor_ok` and the laptop reconnecting by itself),
+        then IMMEDIATELY palm-sweep. Fresh-boot hover that works and
+        later fades = drift → open a work item on the calibration
+        default; fresh-boot hover that also fails = go to (iii).
+      - (iii) **Environmental noise or a detection-limit problem in
+        the sensor's environment/setup** — the sensor's own
+        SystemInfo word carries EnvironmentalNoise (bit 4) and
+        Clipping (bit 5) health bits that NEITHER driver currently
+        surfaces (P3.29's evidence line will print them). If palm
+        hover fails even fresh-booted, the Raspberry Pi cross-check
+        with the stock Python driver (the sensor's native platform)
+        decides our-config vs the sensor/board, with P3.29's event
+        line and P4.6's real-frame capture as the instruments.
+      AirWheel verdict is DEFERRED until hover detection works: both
+      attempts so far never reached the recognizer (touch range → the
+      touch recognizer took over; hover range → nothing was seen at
+      all).
+      Acceptance round update (2026-11-26, session 6 + the free-air
+      bench — findings F19–F24, `HW_REPORT.md` holds the captures): the
+      diagnosis moved from "which detection envelope" to "why is the
+      front end saturated". Every frame ever captured on the
+      instrumented builds carries the sensor's own Clipping bit
+      (Interface.pdf Table 4-10 bit 5: "the ADCs are clipping"),
+      including the FIRST data frame of a fresh boot with no hand near
+      — so hypothesis (ii) (baseline drift with auto-calibration
+      disabled) is REFUTED (no healthy period to drift from, and the
+      "disabled" premise itself is false: the payload both drivers
+      send actually ENABLES all five auto-calibration features, see
+      P3.31), hypothesis (iii)'s mounting/environment branch is
+      ELIMINATED (free-air isolation on a non-conductive mat changed
+      nothing; the sensor's own noise bit reads 0 during hover
+      attempts), and the supply is verified 3.3 V at the sensor's own
+      pins (F21). What remains: hypothesis (h) — the front end
+      saturates from boot for a cause inside the board/host chain:
+      either the board is damaged (the Raspberry Pi cross-check
+      decides; BLOCKED — no Pi available, F24) or a
+      runtime-configuration interaction (the one untested vendor
+      mechanism is the auto-calibration suite, currently fully ON via
+      the mislabelled payload — P3.31's genuine-disable experiment is
+      the last code-side lever; it also fits the one working window,
+      2026-11-24's ~4 minutes of position, as start-up calibration
+      good → idle calibration poisoning it later). The 2026-11-24
+      boot keeps a boot-dependent intermittency alive as a
+      possibility. The touch channel, the zone map and the keyboard
+      rows are proven on hardware meanwhile (F22: Page Up/Down
+      end-to-end, orientation confirmed; west rerun pending). Next
+      hardware steps in `HW_REPORT.md`'s list: P3.31 experiment
+      build, west rerun, boot-intermittency probe, post-enclosure
+      recheck, the F24 cross-check when a Pi is available.
+      Acceptance round update (2026-11-28, hardware round 7 — findings
+      F25–F28, the round's `HW_REPORT.md` held the captures): the
+      P3.31 experiment RAN and both its rungs FAILED — hypothesis (h)'s
+      auto-calibration branch is ELIMINATED. With the genuine disable
+      running (`cal=disable_all` confirmed on the boot line) the fresh
+      boot's FIRST data frame still carried `clip=1`, the palm
+      descent's 41 frames (touch/gesture only, `pos=0`) carried it
+      too, and the idle-only rung repeated the first-frame verdict
+      (its hover produced zero frames). The Clipping bit exists before
+      any calibration feature could run, so the saturation cause is
+      upstream of the whole suite. The hypothesis (h) list is now
+      exactly two items: a runtime-configuration interaction OUTSIDE
+      the calibration command (nothing else in the four-command
+      bring-up touches the analog operating point — the remaining
+      untested vendor lever is the 0x3F payload's AFA bit, outside
+      both rungs' masks, landed as P3.32 and awaiting its flash) or a
+      damaged board (the F24 Raspberry Pi cross-check, still blocked —
+      no Pi to hand; the 2026-11-24 boot's ~4 minutes of working
+      position remains the only counter-evidence, keeping
+      boot-dependent intermittency alive: the round added two more
+      fresh boots, both clip=1 from the first frame). Next hardware
+      steps, in order: flash and judge the P3.32 0x3F rung (monitor
+      attached BEFORE the palm descent this time, so the per-frame
+      SKYTRACE and live health lines show whether ANY descent frame
+      reads clip=0), then the cheap no-reflash probes (two or three
+      more fresh boots watching the first health lines for ANY boot
+      showing the healthy `sysinfo=0x80`, and the west-zone
+      small-fingertip rerun); still clip=1 after 0x3F → the code-side
+      ladder is EXHAUSTED and the damaged-board hypothesis stands with
+      the Pi cross-check as the only discriminator left.
+      Acceptance round update (2026-11-28, hardware round 8 —
+      findings F29–F31, the round's `HW_REPORT.md` held the
+      captures): the P3.32 0x3F rung RAN and FAILED (F29) — the
+      calibration ladder is exhausted in full, and hypothesis (h)'s
+      runtime-configuration branch is dead (the bring-up's four
+      commands are all now measured; every calibration combination
+      fails). T2 repeated Outcome B over three more fresh boots
+      (F30 — eight boots across rounds 6–8, no clean `0x80` ever),
+      and T3 PASSED (F31 — the west zone healthy on all three
+      families; the touch channel and all five electrodes PROVEN
+      GOOD, so the fault is confined to the position channel and
+      the Clipping bit). The damaged board remains the standing
+      explanation, but the round added its first ELECTRICAL
+      hypotheses, cost-ordered in the report's next steps:
+      (i) conducted rail noise — FREE to test with a bench 3.3 V
+      supply for the sensor (common ground, only VCC moved; a
+      multimeter's 3.3 V reading proves nothing about noise), with
+      the BLE-off serial-only build CONDITIONAL on that test
+      showing a change (clear clip on bench supply → the rail is
+      the story and the BLE-off build names the culprit radio vs
+      Pico regulator; no change → rail and radio eliminated
+      TOGETHER and the build unnecessary — the sensor auto-hops its
+      transmit carrier over 44–115 kHz, so radio aliasing is
+      physically dead and the rail is the radio's only path);
+      (ii) the transfer (TS) line — REFUTED by the counters
+      (ts_low=1 per boot; the line idles between frames), no test
+      warranted; (iii) the AFE receive gain — the one remaining
+      code-side lever, never set by either driver (the sensor runs
+      factory AFE defaults everywhere), opened as P3.33 (§3k) and
+      landed by the next inner-loop run. Every test is judged over
+      MULTIPLE boots (the 2026-11-24 working window means the true
+      fault, if real, is marginal or intermittent), and any live
+      clip=0 is followed immediately by a hover for position on
+      that boot. The F24 Raspberry Pi cross-check remains the
+      endgame discriminator.
+      Round 9 addendum (2026-11-30, findings F32–F33): the rail
+      branch (i) above has now been MEASURED and eliminated — the
+      sensor on a clean bench 3.3 V (common ground, Pico on its
+      own regulator) showed the identical first-frame clip=1 on
+      nine fresh boots, and bench-power hovers produced zero
+      frames. The BLE-off build is therefore permanently off the
+      list. Hypothesis (h)'s surviving members: the AFE receive
+      gain (P3.33) and the damaged board (F24, in progress — the
+      human is preparing the Pi cross-check, whose verdict closes
+      the case either way).
+      CASE CONCLUSION (2026-12-05, hardware round 10, findings
+      F34–F35): the F24 cross-check RAN on a Raspberry Pi 2 (the
+      sensor's native platform, stock Python driver, the original
+      HAT's wiring positions) and delivered the damaged-board
+      verdict. Every frame read `sysinfo=0xA0` — Clipping — the
+      zones decoded correctly on touch, and ZERO position events
+      appeared despite deliberate hovers: the identical fault
+      signature. Hypothesis (h) resolves to its last member: the
+      sensor's own receive front end is damaged, and the project's
+      sensor needs replacing. The haphazard-pointer symptom of
+      this gate is CONVICTED as board hardware damage — the gate is
+      no longer a diagnosis item but a waiting item: it reruns the
+      acceptance suite when a replacement Skywriter arrives
+      (everything around the sensor is proven good — the BLE HID
+      chain end to end, the touch mapping, the zone orientation,
+      the once-per-link connect behaviour; the Pi 2 bench stays
+      intact to capture a healthy board's `sysinfo=0x80` reference
+      on the same wiring). The P3.33 AFE experiment is downgraded
+      to OPTIONAL stopgap/root-cause detail (its read-back line
+      would show whether the stored per-electrode values are
+      wild — corrupt stored parameters vs broken analogue
+      hardware — but it no longer decides anything).
       Reported symptoms (session 1, Linux/BlueZ laptop): the cursor jumps or
       teleports; it moves the wrong way or along the wrong axis; keyboard and
       media keys fire. Clicks and scrolling were not listed as symptoms. The
@@ -805,7 +1560,13 @@ item names what needs the Pico W plugged in.
       configuration or frame-read problem (P3.11b/c, P3.16) corrupting
       positions; (f) spurious flick or circle gestures from sensor noise
       firing the track and volume keys (the media-key symptom — check with the
-      channel-separation step: flicks alone, then a still hand).
+      channel-separation step: flicks alone, then a still hand);
+      (g) hover-detection deafness — the sensor not registering
+      hover-range presence at all (fingertip below the detection
+      envelope, baseline drift with auto-calibration disabled, or
+      environmental noise per the sensor's own SystemInfo bits) —
+      added 2026-11-25, see the acceptance session notes (where (a)
+      is already dead for the still-hand case).
       Closure: the cursor moves smoothly and in the expected direction; no
       clicks or scrolls happen unless a deliberate gesture is made; the cause
       is recorded in `HW_REPORT.md` with the captured logs. If the firmware
@@ -849,6 +1610,16 @@ item names what needs the Pico W plugged in.
       laptop succeeded (AC-BLE-03, pairing part only). Not yet checked: the
       single composite HID device and its Report Map (AC-BLE-02), and the
       Device Information reads and battery = 100 % (AC-BLE-03).
+      Session 5 (2026-11-19): the fresh-pairing btmon capture is on
+      record — the advertisement carries the name + HID service UUID +
+      HID appearance (AC-BLE-01's content), and the GATT (the Bluetooth
+      service database) enumeration shows ONE composite HID service with
+      five Report characteristics (four input with notify, one output)
+      plus a 171-byte Report Map, Boot Keyboard/Mouse, HID Information
+      and Control Point (AC-BLE-02's structure evidence). The automated
+      single-instance and Device Information reads still need this
+      probe's own run (P4.3's session-5 note holds the pairing/battery
+      evidence).
 - [ ] P4.3 `hw/ble_hid_probe.py` lifecycle part: latency/report-rate/
       reconnect/bond — `AC-BLE-04`, `AC-BLE-05`, `AC-BLE-06`, `AC-BLE-07`.
       Bond persistence (`AC-BLE-06`) answers `ble_hid.md` §5 open question 1.
@@ -874,10 +1645,91 @@ item names what needs the Pico W plugged in.
       connection events in a row while the sketch sees no disconnect — see
       P4.0a's 2026-11-19 update. Analysis and any fix stay deferred: the
       sensor-side fault (H7) is the gate; handle this when P4.3 runs.
+      Session 5 (2026-11-19): three findings, all captured.
+      - **The post-reflash connect/disconnect bounce is root-caused and
+        resolved host-side.** The laptop still held the 2026-11-08
+        pairing while the Pico had been reflashed several times, so the
+        laptop's auto-reconnect died at the security step before ever
+        subscribing to the HID (Human Interface Device) reports —
+        serial: `pace` lines (radio-level connections) at ~1.4/s,
+        `ble_dropped`/`ble_advertising` pairs, ZERO `ble_connected`
+        (`ble conn=0` on every health line); the laptop UI showed the
+        device appearing and disappearing and manual attempts reported
+        "le-connection-abort-by-local" (the host giving up on a device
+        that was not answering). Forget + re-pair on the laptop stopped
+        it; the link then held (conn=5, disc=0 across 30 s). Leading
+        mechanism (not byte-proven): the core's bond store lives in a
+        flash section appended after the firmware image, so a reflash
+        that changes the image size orphans the Pico's stored pairing
+        while the laptop keeps hers. **Operational caveat for AC-BLE-06
+        and every future round: after each reflash, expect to re-pair
+        on the host — never run the bond-persistence test with a
+        reflash in between.** Honest evidence note: the failing link's
+        HCI (Host Controller Interface) reason code was never captured
+        (the fix was applied first); P3.28 adds the device-side reason
+        line.
+      - **The fresh-pairing btmon trace is on record — the round's
+        radio evidence.** Advertisement: `Skywriter HID`, HID service
+        UUID 0x1812, HID appearance (AC-BLE-01 content). Connection at
+        45 ms, then the sketch's L2CAP connection-parameter request
+        ([7.5, 15] ms, supervision 480 ms) ACCEPTED and applied →
+        15.00 ms — P3.18's pacing machinery verified ON AIR (the radio
+        proof behind the `pace report_interval_ms=15` line). GATT
+        enumeration: Generic Access, Battery, Device Information, ONE
+        HID service with five Report characteristics (four input with
+        notify, one output), Report Map 171 bytes, Protocol Mode, Boot
+        Keyboard/Mouse, HID Information, Control Point (AC-BLE-02
+        structure). Pairing: SMP (Security Manager Protocol) Just Works
+        → encryption enabled → keys distributed and stored on BOTH
+        sides (the bond). Battery notifications read 0x64 = 100 %, and
+        the neutral resync reports went out on air (AC-BLE-03's battery
+        half, AC-BLE-07's resync half).
+      - **F4/the duplicate-connect behaviour is SOLVED** — the mystery
+        this item has carried since session 2. The core's opened
+        callback fires once per notification-enable write, and the host
+        writes four to five of them per connection (the report
+        channels' enable switches); the btmon capture shows the
+        sketch's connect drain (battery refresh + neutral resync)
+        running after EACH write — four battery notifications and four
+        neutral-report pairs on ONE link. So sessions 2 and 4's "five
+        `ble_connected`, zero `ble_dropped`" was one link with five
+        subscription writes, and session 5's `conn=5, disc=0` is the
+        same thing. F4 is closed as EXPLAINED — no connection handling
+        to change; the cosmetic fix is queued as P3.27 (latch the
+        drain per link; LANDED 2026-11-25, commit `b5e5a49` — see the
+        P3.27 Done entry).
+      - **AC-BLE-06 (power-cycle bond persistence): PROBABLE PASS —
+        the earlier failures were never the bond.** On a cold boot
+        whose sensor gate passed, the laptop auto-connected BY ITSELF
+        with no re-pairing (the user watched it happen; conn=5,
+        disc=0). The earlier "power cycling does not work /
+        abort-by-local / invisible in scans" attempts were all against
+        boots that never came up — the sensor-acknowledge boot gate
+        (P3.26's two `sensor_config_failed` captures; no radio
+        started, no advertisements on air — the session-5 scan capture
+        confirms it directly: two other devices visible, zero from the
+        Pico). To make AC-BLE-06 official: one more gate-passing cold
+        boot with the laptop untouched and btmon running —
+        `LE Start Encryption` with the stored key (no SMP Pairing
+        Request) is the pass signature.
+        Update (2026-11-23): **AC-BLE-06 is an OFFICIAL PASS** — the
+        exact predicted capture exists: with the laptop's Bluetooth
+        turned off and on (laptop otherwise untouched, btmon running),
+        the link came back as `LE Start Encryption` carrying the
+        stored long-term key, `Encryption Change: Enabled with
+        AES-CCM`, and NO SMP Pairing Request anywhere in the trace.
+        The bond survives host power cycles; the re-pair caveat above
+        applies to reflashes only. The same session's health capture
+        showed the link surviving the off/on at conn=10 disc=1 (the
+        drain counting per subscription write, P3.27's known
+        semantics).
 - [ ] P4.4 Outer loop driver `ralph_hw.sh` + `HW_REPORT.md` protocol: run the
       inner loop until `READY_FOR_HW`, flash + probe, write `HW_REPORT.md`
       (pass/fail + captured logs), commit; `ralph.sh` clears `READY_FOR_HW`
-      on its next start once `HW_REPORT.md` exists.
+      on its next start once `HW_REPORT.md` exists. The file's life is
+      exactly one round: the hardware loop writes it, the inner loop
+      records the outcome here and REMOVES it (PROMPT.md protocol — done
+      for round 5 on 2026-11-25).
       Note (2026-11-19): the `ff5d36f` retirement of `HW_REPORT.md` broke
       this handshake — `ralph.sh` refused to consume the `READY_FOR_HW`
       marker without the file. `HW_REPORT.md` is recreated with the session-4
@@ -965,12 +1817,627 @@ of them is a checkbox the loop can pick up:
     "select all" looked like Ctrl+A when the fingers were at the sensor's
     edges. The cause is not known. Hypothesis for P3.21: a modifier bit or a
     stuck key in the keyboard report.
+- Session 5 bench steps (2026-11-19), in this order, NO reflash needed
+  (keep the current build and the laptop's fresh pairing; fix the
+  sensor's starving supply first, then re-test):
+  1. Pico running, Skywriter plugged in: measure 3V3 at the
+     veroboard-side of the header socket — expect ~3.3 V; this
+     localises the ~1.46 V drop to the socket-to-pin contact.
+  2. Re-seat the Skywriter in the pin header several times (contacts
+     self-clean somewhat), then re-measure VCC on the Skywriter —
+     expect ~3.3 V.
+  3. Still sagging: reflow the 3V3 socket's solder joint on the
+     veroboard, or clean/re-tension the contact.
+  4. If that header position is simply worn: with power OFF, check
+     continuity from the Skywriter's VCC pin to BOTH 3V3 header
+     positions (1 and 17 — a Pi HAT usually ties both); if both
+     connect, feed 3V3 at the other position and leave the worn one
+     unused. Always from Pico pin 36 (3V3 OUT) — never the 5 V pin
+     (pin 40).
+  5. With a solid ~3.3 V at the Skywriter: rerun T5 from power-up. Pass
+     looks like `SKYSTATE sensor_ok` at every boot, `frames sensor`
+     climbing at ~200 per second, `other` near zero, and
+     `events pos/touch/gest/wheel` counting while you gesture. Then
+     the P4.0 acceptance run (pointer, taps, AirWheel, flicks) — the
+     Bluetooth link already holds.
+  6. If power is solid and frames still do not flow: cross-check the
+     Skywriter on a real Raspberry Pi (its native platform) with the
+     stock Python driver — streams on a Pi = our wiring; dead on a Pi
+     too = a damaged board (P4.6's real-frame capture then doubles as
+     the evidence).
+- Outcome (2026-11-24): RESOLVED without executing steps 3–4. The true
+  fault was UPSTREAM of the header: the solid-core feed wire from Pico
+  pin 36 was part-broken — 3.3 V unloaded, 0 V under a 330 Ω (~10 mA)
+  test load — proven by the 2026-11-23 bench-supply experiment (the
+  veroboard rail itself read 1.87 V with the supply off and 3.3 V with
+  it on, one fixed measurement point, no touching) and replaced with
+  stranded-core wire on 2026-11-24. Step 4's Pi-HAT advice (pins 1 and
+  17) never applied — the Skywriter is the 6-pin version with a single
+  3V3 pin. Step 5's T5 rerun is done (the 2026-11-24 health capture,
+  `HW_REPORT.md` F16); step 6's Raspberry Pi cross-check was not
+  needed.
 - Do not delete `READY_FOR_HW` by hand to restart the loop. The loop would pick
   P4.0a first, and P4.0a needs the board. The loop restarts only after
   `HW_REPORT.md` exists (P4.4).
+  Update (2026-11-24): P4.0a is closed, so the loop's first open item
+  is now §3g's P3.26 — the loop is safe to start whenever the firmware
+  work is wanted; the acceptance run can proceed in parallel on the
+  current build, and after P3.26–P3.28 land and are reflashed, expect
+  to re-pair on the laptop.
 
 ## Done
 
+- P3.33 — the AFE (Analog Front End) receive-level experiment build
+  (code commit `0226fb2`; this ledger commit follows). In plain
+  language: after hardware rounds 6–9 eliminated, with measurements,
+  every other explanation for the sensor's permanent receiver overload
+  (the Clipping health bit set from the first frame of every boot) —
+  supply, mounting, baseline drift, all four vendor calibration
+  combinations, the transfer line, radio coupling, the power rail —
+  this landed the one software lever nobody had ever touched: the
+  sensor's five per-electrode receive-level settings. Those settings'
+  exact identities were EXTRACTED from the vendor's public interface
+  guide before any code was written (the item's own first rule), and
+  the extraction refined the item's premise honestly: the guide's AFE
+  category has no separate "gain" parameter and no documented
+  gain-step ladder — the receive-level knobs ARE the five
+  signal-matching parameters afeRxAtt (runtime parameter IDs 0x50–0x54,
+  South/West/North/East/Center, one 8-bit value each, "used to adjust
+  the Rx signal level at the sampling point"), and NO factory default
+  values are documented anywhere public (the guide's Appendix A
+  examples S=0x98 W=0x96 N=0x98 E=0x91 C=0xD9 are explicitly "just
+  examples" of another electrode design). What landed:
+  - **The knob is VALUE-selectable**: `SKYWRITER_AFE_RXATT=<0..255>`
+    (default OFF — the default build sends no AFE command at all,
+    binary-verified: zero AFE strings in it, and it names itself
+    `afe=factory` on the serial lines). Because the vendor documents
+    no ladder, the 8-bit range itself is the ladder — the hardware
+    loop walks it value by value off ONE build instead of a code
+    change per rung.
+  - **The baseline is MEASURED, not assumed**: with the knob set, the
+    configuration sequence reads the board's five CURRENT
+    signal-matching values back first (Request_Message 0x06 asking
+    for the 0xA2 message with the RTP ID as Param — Table A-1's own
+    fixed AFERXATT_* request commands) and prints them as the
+    `SKYSTATE afe_rxatt s=.. w=.. n=.. e=.. c=..` line. That line is
+    itself evidence: insane stored values would explain a railed
+    front end, sane ones point at the hardware. A silent sensor
+    prints `none` per electrode — evidence, never a configuration
+    failure (the writes are gated by their own acknowledges).
+  - **The writes go through the standard machinery**: five
+    Set_Runtime_Parameter commands after the four standard ones, each
+    acknowledged by System_Status; a failed write fails the attempt
+    with the extended command index 4..8 and the P3.26 whole-sequence
+    retry covers it. One value applied to all five electrodes keeps
+    the experiment ONE variable (the vendor's own Appendix A presents
+    the five writes together); the honest cost note (touch is proven
+    healthy and its value changes too; a power cycle restores
+    everything) is in the sketch comment.
+  - **Never persistent**: the vendor's Make Persistent command (0xFF00
+    "Store RTPs for AFE") is documented and PROHIBITED — everything is
+    runtime-only, so a power cycle returns the sensor to its stored
+    values. Pinned by a test: no 0xFF byte may appear anywhere in the
+    sketch's executable code.
+  - **The serial evidence names the rung**: `afe=rxatt0xNN` (the
+    applied value, zero-padded hex) on BOTH the `sensor_ok` boot line
+    and every health line; flash.sh validates the decimal 0..255 range
+    and aborts on a bad value rather than silently mis-building;
+    run_tests.sh compiles the variant (with the acceptance trace — the
+    exact build the next round flashes) so the `#if` region is never
+    dead code.
+  - **Direction honesty recorded**: the parameter NAME says
+    attenuation (higher value = more attenuation = lower level — the
+    direction that relieves clipping) but neither public document
+    states the transfer function, so the round walks the value axis
+    either way, with the health line's `clip=` bit as the instrument.
+  - The same extraction settled a framing truth (opened as P3.34): the
+    leading `0x10` byte both drivers have called a "control write" is
+    the message frame's own SIZE byte (the vendor's request examples
+    open with 0x0C = their own length) — the AFE read-back depends on
+    exactly that rule.
+  - Test-first discipline held: 13 new tests (12 in
+    tests/test_firmware_sketch.py + 3 in the new
+    tests/test_examples_sysinfo_script.py, one overlapping trivially
+    green) verified FAILING against the pre-change code first, then
+    green. 173 pytest tests; `bash run_tests.sh` green 4/4; all five
+    Pico W builds compile at 22 % flash / 34 % RAM (unchanged).
+  - On hardware (the next round, in the marker's list): flash
+    `SKYWRITER_EVENT_TRACE=1 SKYWRITER_AFE_RXATT=<n>
+    ./pico-arduino/flash.sh pico-arduino/SkywriterController`,
+    forget + re-pair on the laptop (the standing reflash caveat),
+    confirm `afe=rxatt0x<n>` on the boot line, READ the `afe_rxatt`
+    baseline line, then palm-hover. PASS = a live frame shows
+    `clip=0` AND position events appear (`events pos` + `hid
+    pointer` climbing together); FAIL = `clip=1` still set → step the
+    value (the read-back line guides the direction) and re-judge over
+    MULTIPLE boots. The Raspberry Pi cross-check (H4, the ACTIVE
+    hardware test) runs in parallel — its instrument
+    `examples/sysinfo_test.py` landed with this change.
+- P3.32 — the experiment ladder's third rung exists as a flashable
+  build: the vendor's own canonical disable (code commit `7196712`;
+  this ledger commit follows). In plain language: hardware round 7
+  (2026-11-28, findings F25–F28 — the round's `HW_REPORT.md`, consumed
+  into the status snapshot above and removed by this commit) flashed
+  and judged BOTH of P3.31's rungs and both FAILED: with all five
+  automatic self-tuning features genuinely off (`cal=disable_all`
+  confirmed on the boot line) the fresh boot's FIRST data frame still
+  carried the sensor's Clipping health bit, the palm descent's 41
+  frames carried it too, and the idle-only rung repeated the
+  first-frame verdict — auto-calibration is ELIMINATED as the cause of
+  the boot-time receiver saturation. What the report asked the loop
+  for was the one combination it could not yet flash: the vendor's own
+  Appendix A "Disable" fixed command (Argument0 = 0x3F, mask = 0x3F —
+  SIX bits: the five masked features plus bit 5, calibration
+  triggered by AFA (the adaptive filter), which sits outside both
+  first rungs' 0x1F masks). What landed:
+  - **`SKYWRITER_CAL_DISABLE_AFA=1`** — the third compile-time rung,
+    OFF by default like the others (the default build keeps the
+    legacy payload byte-for-byte); `flash.sh` forwards the knob
+    (yielding to the earlier rungs if more than one is set — one
+    variable at a time), and the serial console names the build
+    `cal=disable_afa` on BOTH the `sensor_ok` boot line and the
+    repeating health line, so a capture cannot mistake it for the
+    default even with a late-attached monitor.
+  - **The verdict record** — the sketch's command-4 comment now tells
+    the whole story in place: why the experiment was opened (round 6's
+    clipping evidence), what round 7 measured (both rungs FAILED, the
+    boot frame deciding each), and what a third FAIL means (the
+    code-side ladder exhausted; the damaged-board hypothesis and the
+    blocked Raspberry Pi cross-check remain). `specs/ble_hid.md` §6
+    gained the P3.32 implementation note with the same facts, and the
+    AGENTS.md build-flag gotcha now names the new switch.
+  - **run_tests.sh compiles the third variant in every run** (its
+    `#elif` branch would otherwise never be compiled anywhere) — all
+    three experiment builds plus the default compile green at 22 %
+    flash / 34 % RAM (unchanged).
+  - Test-first discipline held: the branch parser now reads the FOUR
+    variant branches, and the new/extended pins — the 0x3F/0x3F
+    payload with the six-bit claim, the `disable_afa` name, the
+    `#ifndef` off-by-default gates with the knob-precedence chain in
+    both the sketch and flash.sh, and the comment's round-7 verdict
+    tokens (F25 / ELIMINATED / 0x3F / Appendix A) — all verified
+    FAILING against the pre-change code first. 160 pytest tests;
+    `bash run_tests.sh` green 4/4 with the third experiment compile
+    folded into the firmware-compile check.
+  - On hardware (the next round, in the report's own order): flash
+    `SKYWRITER_EVENT_TRACE=1 SKYWRITER_CAL_DISABLE_AFA=1
+    ./pico-arduino/flash.sh pico-arduino/SkywriterController`, fresh
+    power cycle, forget + re-pair on the laptop (the standing
+    reflash caveat), confirm `cal=disable_afa` on the boot line, and
+    attach the monitor BEFORE the palm descent this time so the
+    per-event SKYTRACE lines and live health lines record whether ANY
+    descent frame reads clip=0. PASS = a live frame shows `clip=0` and
+    position events appear (`events pos` + `hid pointer` climbing);
+    FAIL = `clip=1` persists from the first boot frame → the
+    code-side ladder is EXHAUSTED, the damaged-board hypothesis
+    stands, and the F24 Raspberry Pi cross-check is the only
+    discriminator left.
+- P3.31 — the auto-calibration label told the truth at last, and the
+  genuine disable became a build you can flash (code commit `baecc63`;
+  this ledger commit follows). In plain language: every build this
+  project has ever flashed left the sensor's five automatic
+  self-tuning features switched ON, while the code comment claimed it
+  was switching them OFF — the sensor's own health report (the Clipping
+  bit, set on every frame from the first frame of a fresh boot, hardware
+  session 6's F19) pointed at exactly that suite, and the datasheet
+  says the comment had the bit meanings BACKWARDS: a 0 bit means
+  "feature on", a 1 bit means "feature off", and a separate mask byte
+  picks which bits the command touches. Two parts landed:
+  - **Correction, comments only** (nothing a user or a test could observe
+    changes): the fourth sensor-configuration command's label in the
+    Pico W firmware sketch, the Raspberry Pi Python driver's setup
+    comment and its debug print, and the library smoke test's comment
+    now all state the real semantics — the legacy payload (the
+    feature-bits byte 0x00, mask 0x1F) ENABLES all five masked features
+    (start-up, gesture-triggered, negative, idle, invalidity-value
+    calibration; the sixth bit, AFA-triggered calibration, sits outside
+    the mask and keeps the chip default) — verified first-hand against
+    Microchip's public interface document DS40001718E §4.4.5.3 (the
+    repo's own datasheet PDF is copy-protected against text extraction,
+    so the public document was the source; it matches the hardware
+    round's reading word for word).
+  - **The experiment build, compile-time gated, OFF by default**: the
+    default firmware still sends the legacy bytes (so no existing
+    behaviour or recorded expectation changes), but two new build
+    switches give the hardware loop the real levers —
+    `SKYWRITER_CAL_DISABLE=1` sends the GENUINE disable (feature bits
+    0x1F, mask 0x1F — all five off) and `SKYWRITER_CAL_DISABLE_IDLE=1`
+    the idle-only fallback (bit 3) that narrows which feature poisons
+    the baseline if the full disable misbehaves. The serial console now
+    names the active variant on both the `SKYSTATE sensor_ok` boot line
+    and the every-2-seconds health line (`cal=legacy_all_enabled` /
+    `cal=disable_all` / `cal=disable_idle`) — a capture can never
+    mistake the experiment build for the default, even when the monitor
+    attaches after boot (session 2's capture mode). flash.sh forwards
+    both switches, and TWO build-tool quirks were found and handled on
+    the way: the Arduino build tool takes two `--build-property` values
+    for the same key as "last one wins" (verified with a two-macro test
+    sketch), so all requested `-D` switches fold into ONE
+    space-separated value carried through the shell's positional
+    parameters — and the value must go into
+    `compiler.cpp.extra_flags`, NOT the `build.extra_flags` key that
+    P3.29's flash.sh used, because `build.extra_flags` is the board's
+    OWN flag slot (`boards.txt` gives the Pico W
+    `-DPICO_CYW43_SUPPORTED=1` through it): overriding it compiles the
+    core WITHOUT the WiFi/Bluetooth driver, and the Arduino build tool
+    caches that broken core archive per board definition — after which
+    EVERY build of that board definition fails with `undefined
+    reference to init_cyw43_wifi` until the cache entry under
+    `~/.cache/arduino/cores/` is deleted. This iteration's first
+    compile hit exactly that trap (a fresh container cache + the old
+    mechanism = a guaranteed broken core; past sessions on the host had
+    survived latently because the host's core cache was first built by a
+    property-free flash), so flash.sh and run_tests.sh now use the
+    compiler-level slot, the corrected mechanism is pinned by tests and
+    recorded in `specs/ble_hid.md` and a standing AGENTS.md gotcha, and
+    the binary verification confirms all three builds: default =
+    `legacy_all_enabled` with zero SKYTRACE strings, full-disable +
+    trace = `disable_all` plus all four SKYTRACE line formats at
+    exactly +536 bytes (matching P3.29's recorded trace overhead),
+    idle-only = `disable_idle`. `run_tests.sh` now compiles BOTH
+    experiment variants in every run (their `#if` branches would
+    otherwise never be compiled anywhere).
+  - Test-first discipline held: 4 new sketch pins (the datasheet
+    semantics in the corrected comment; the two gated variants with
+    their exact bytes, the off-by-default `#ifndef` gates and the single
+    shared array name; the `cal=` tokens on both serial lines;
+    flash.sh's knobs, the single-value fold into the compiler slot, the
+    knob precedence and the saved sketch-dir argument) plus the
+    renamed-array pins and the rewritten flash.sh mechanism pin updated
+    in place, and 3 new Python-driver pins
+    (tests/test_driver_calibration_semantics.py: the corrected comment
+    tokens, the misleading label gone, and the legacy payload
+    byte-for-byte unchanged) — all new pins verified FAILING against
+    the pre-change code first. 159 pytest tests total;
+    `bash run_tests.sh` green 4/4 with the two extra experiment
+    compiles folded into the firmware-compile check.
+  - On hardware (the experiment ladder, next reflash; forget + re-pair
+    on the laptop first — the standing reflash caveat): flash the
+    acceptance experiment build, confirm `cal=disable_all` on the boot
+    line, then the palm-hover and clip watch. PASS = the health line's
+    `clip=` clears and hover produces position frames. FAIL with
+    `clip=1` still set → the idle-only variant
+    (`cal=disable_idle`); still `clip=1` → the vendor's own canonical
+    disable (also clearing the sixth AFA bit — Argument0/mask 0x3F,
+    the vendor's Appendix A "Disable" fixed command) is the third rung,
+    currently NOT wired as a switch on purpose (one variable at a
+    time); open it as a new item if both first rungs fail. After that,
+    the remaining hypotheses are the damaged board and the blocked
+    Raspberry Pi cross-check (F24).
+- P3.30 — the Raspberry Pi Python driver surfaces the sensor's own
+  health byte (commit `1f901f7`). In plain language: every data frame
+  the sensor sends carries a one-byte status report (SystemInfo,
+  Interface.pdf §4.5 Table 4-10); two of its bits are the sensor's own
+  health report — bit 4 EnvironmentalNoise ("environmental noise has
+  been detected") and bit 5 Clipping ("the ADCs are clipping"). P3.29
+  made the Arduino driver record it as public state (`last_sysinfo`)
+  and the firmware print it; the Python driver — the sensor's native
+  platform, and the one the P4.0 hypothesis (iii) cross-check would run
+  on — still discarded the byte. What landed:
+  - **`skywriter.sysinfo`** — module state like `gesture`/x/y/z: the
+    raw SystemInfo byte of the last decoded sensor-data frame, set on
+    EVERY frame BEFORE the validity branches (the Arduino
+    `last_sysinfo` rule), so the health report survives even when no
+    payload field is valid. Handlers read it alongside their own
+    arguments — the cross-check session's `@skywriter.move()` handler
+    logs the health bits per event with no new hardware access.
+  - **Named constants for the byte's fields** — SW_SYS_POSITION
+    (bit 0), SW_SYS_AIRWHEEL (bit 1), SW_SYS_NOISE (bit 4),
+    SW_SYS_CLIPPING (bit 5), SW_SYS_DSP_RUNNING (bit 7) — mirroring
+    the Arduino driver's SW_SYS_POSITION/SW_SYS_AIRWHEEL; the two
+    validity checks in `_handle_sensor_data` now use them instead of
+    bare bit patterns.
+  - The replay harness resets `sysinfo` per session (fresh decoder
+    state), and `specs/ble_hid.md` §6's P3.29 note gained the P3.30
+    cross-reference (both platforms now share the evidence surface).
+  - Test-first discipline held: 4 new offline tests
+    (tests/test_driver_sysinfo_python.py, the Python twin of
+    tests/test_driver_sysinfo.py) drive the REAL `_do_poll()` against
+    a mocked bus (the P3.11c fixture pattern): a mask-0 frame carrying
+    only the noise+clipping bits (0x30) dispatches nothing yet records
+    the byte; the recorded F01 fixture's own byte (0x81 =
+    PositionValid|DSPRunning) wins over an earlier frame's; an
+    AirWheel-valid frame records its bit while baselining silently; a
+    handler reads the byte DURING its own callback. All 4 verified
+    FAILING against the pre-change code first (`sysinfo` did not
+    exist). 152 pytest tests; `bash run_tests.sh` green 4/4; all four
+    sketches compile unchanged (22 % flash / 34 % RAM).
+  - On hardware: no reflash is needed for THIS change (it lives in the
+    Raspberry Pi driver, not the Pico W firmware) — it equips the P4.0
+    hypothesis (iii) cross-check: run this repo's Python driver on a
+    Raspberry Pi with the sensor HAT and read `skywriter.sysinfo`'s
+    noise/clipping bits during the same hover exercises.
+- P3.29 — the per-event evidence trace is live, and the sensor's own
+  health bits are surfaced at last (commit `672e128`). In plain
+  language: the two-second status line's counters can say WHICH channels
+  fire, but the 2026-11-25 acceptance session hit two questions they
+  cannot answer — which ZONE of the board a tap landed on (every tap
+  made mouse clicks, none made the Page Up / Down keys, and the counters
+  cannot distinguish "the sensor never sent a north/south code" from
+  "it sent one and we mishandled it"), and whether a rotation attempt
+  ever produced valid rotation data at all (`events wheel=0` through
+  both attempts). This item landed the device-side instrument for both,
+  plus a piece of evidence the sensor has been attaching to every frame
+  all along that BOTH drivers threw away:
+  - **SKYTRACE lines** (the sketch, `pico-arduino/
+    SkywriterController.ino`): one compact serial line per DISPATCHED
+    sensor event, printed by gated helper functions called after the
+    mapper dispatch in each sensor callback (the 200 Hz hot path itself
+    never prints — the P3.22 rule stands, and the existing
+    no-Serial-in-callbacks pin is untouched). Formats:
+    `SKYTRACE pos x=… y=… z=…`, `SKYTRACE touch code=7 zone=north
+    family=tap …`, `SKYTRACE gest code=4 class=1 edge=0 …`,
+    `SKYTRACE wheel deg=+22.50 …`; every line ends with the per-frame
+    context `aw_valid= aw_cnt=0xNN sys=0xNN noise= clip=` — the
+    AirWheel validity flag + the raw free-running counter (Interface.pdf
+    Table 4-10: 32 counts = 1 revolution, wraps 255→0), and the RAW
+    SystemInfo byte with its two health bits decoded: noise = bit 4
+    EnvironmentalNoise, clip = bit 5 Clipping — the sensor's own report
+    about its environment, the candidate evidence for P4.0's
+    hover-deafness hypothesis (g).
+  - **Compile-time gate, off by default**: `#ifndef
+    SKYWRITER_EVENT_TRACE` defaults the macro to 0 (a `-D` can
+    override); every trace print lives inside a
+    `#if SKYWRITER_EVENT_TRACE` region, so a default build's binary
+    contains zero SKYTRACE strings (verified on-target). Even when
+    enabled, position lines are rate-limited to one per
+    TRACE_POSITION_INTERVAL_MS = 50 ms; touch/gesture/wheel events are
+    rare and print every one. Acceptance-run builds turn the trace on
+    with `SKYWRITER_EVENT_TRACE=1 ./pico-arduino/flash.sh …` — flash.sh
+    forwards it as `-DSKYWRITER_EVENT_TRACE=1` through
+    `--build-property build.extra_flags=…` (the repo's arduino-cli 1.x
+    has no `--build-flags` flag; the first flash.sh draft used it and
+    was corrected).
+  - **Driver public state** (`arduino/Skywriter/`): `last_sysinfo` —
+    the raw SystemInfo byte, set on EVERY decoded sensor-data frame
+    BEFORE the validity branches, so the health bits survive even when
+    no payload field is valid (the former code discarded the byte
+    outside the two validity checks); and the AirWheel state moved from
+    private to public under the names the evidence line prints —
+    `airwheel_valid` / `airwheel_counter` (renamed from
+    `airwheel_counter_valid` / `lastrotation`; the baseline/re-baseline
+    semantics are unchanged, all replay tests stay green).
+  - **The always-on health line** gained `sysinfo=0xNN noise= clip=`
+    after `other_read=` — ungated, because a once-per-2 s print cannot
+    flood anything and the hover-deafness evidence must be visible in
+    every build without a special flash.
+  - Specs: `specs/ble_hid.md` §6 gained the P3.29 implementation note
+    (the trace's fields, the gate, the enable path, the rate limit, the
+    health-line fields). No deviation row — nothing in the specs
+    contradicts this.
+  - Test-first discipline held: 6 new source pins in
+    tests/test_firmware_sketch.py (the 0-default gate with every
+    SKYTRACE inside the guarded region; the item's fields on every line
+    kind; the 50 ms rate limit as a named constant; the gated helper
+    calls following the mapper dispatch with no direct Serial prints in
+    the callbacks; the health line's sysinfo/noise/clip fields placed
+    between the snapshot and the events; the flash.sh acceptance knob
+    with the off default) and a new behavioural host test
+    (tests/test_driver_sysinfo.py + tests/cpp/host_sysinfo_main.cpp
+    driving the REAL driver through its genuine poll() with crafted
+    26-byte frames: the 0x30 noise+clipping byte survives a frame that
+    dispatches nothing, `last_sysinfo` tracks every decoded frame, the
+    AirWheel baseline stays silent with the flag/counter public, +22.50
+    degrees on a +2 counter step, the flag clears when validity drops)
+    — all 9 verified FAILING against the pre-change code first (the
+    health byte was discarded; the AirWheel state was private; the
+    trace did not exist), pass now. 148 pytest tests; `bash
+    run_tests.sh` green 4/4; all four sketches compile.
+  - On hardware (next reflash): build the acceptance variant with
+    `SKYWRITER_EVENT_TRACE=1 ./pico-arduino/flash.sh
+    pico-arduino/SkywriterController` and remember the standing
+    re-pair-after-reflash caveat; then the SKYTRACE touch lines answer
+    the zone question, `aw_valid=`/`aw_cnt=` answer the rotation
+    question, and `noise=`/`clip=` watch the sensor's environment
+    during the hover experiments (P4.0's steps).
+- P3.28 — the link-loss line names its own cause (this commit): the
+  `SKYSTATE ble_dropped` serial line now carries the radio's own
+  disconnection reason code plus a human-readable name —
+  `SKYSTATE ble_dropped reason=0x13 remote_user_terminated` — the
+  Bluetooth-side twin of P3.24's unknown-frame snapshot. In plain
+  language: when the wireless link to the laptop dies, something decides
+  to end it — the laptop's user turning Bluetooth off, a stale pairing
+  key after a firmware reflash, a watchdog that decided the other end had
+  vanished. The radio reports its decision with a standard two-digit
+  code, and until now the device printed "dropped" without saying why.
+  Hardware session 5's connect/disconnect bounce was root-caused and
+  fixed host-side before its reason code was ever captured (the btmon
+  trace recorded the successful pairing instead); P3.28 makes every
+  future link loss self-naming from the device side.
+  - Where the code comes from: the sketch's existing BTstack HCI (Host
+    Controller Interface — the radio-level event channel) event handler
+    gained a case for the Disconnection Complete event and stores the
+    reason through the stack's own decoding helper
+    (`hci_event_disconnection_complete_get_reason`) into volatile state
+    (`ble_drop_reason` + `ble_drop_reason_seen`) — written only from the
+    stack's callback context, latest-wins, never reset (the drain does
+    not clear it, so the next health line still reflects the last loss).
+    BTstack dispatches event handlers in registration order and the
+    wrapper's closed callback fires ON this same event, so the reason is
+    always stored before `on_ble_closed` arms the disconnect drain that
+    prints it. The handler stays flag-only (no printing, no mapper calls
+    — the context rule).
+  - The line: loop()'s disconnect drain prints `SKYSTATE ble_dropped
+    reason=0xNN <name>` with zero-padded hex and the name from a small
+    helper covering the ledger's codes — 0x06 `key_missing` (stale
+    pairing, the reflash-orphaned bond), 0x08 `connection_timeout` (the
+    supervision watchdog), 0x13 `remote_user_terminated` (the HOST ended
+    the link), 0x16 `local_host_terminated` (this side ended it), 0x22
+    `ll_response_timeout`, 0x3e `connection_failed_establish`, anything
+    else `unknown`. Defensively, if no disconnection event was ever seen
+    the line prints `reason=none no_hci_disconnection_event` rather than
+    a fake 0x00.
+  - Specs: no deviation — `specs/ble_hid.md` §6's Link-loss row says
+    "report state to the serial console"; the row gained the P3.28
+    implementation note recording the line format and the latest-wins
+    semantics.
+  - Test-first discipline held: 5 new source pins in
+    `tests/test_firmware_sketch.py` (the handler decodes the event
+    through the stack helper and stores it flag-only; the volatile
+    declaration + latest-wins no-reset; the dropped line carries the
+    zero-padded reason and name from loop() ahead of the advertising
+    line; the named codes 0x06/0x08/0x13/0x16 exist with an `unknown`
+    fallback) all FAILED against the pre-P3.28 sketch, pass now. 139
+    pytest tests; `bash run_tests.sh` green 4/4; the sketch compiles at
+    22 % flash / 34 % RAM (unchanged). On hardware (next reflash): after
+    any link loss, read the cause off the dropped line and cross-check
+    it against btmon's own disconnection report — and remember the
+    standing caveat: re-pair on the laptop after a reflash.
+- P3.27 — the connect drain runs once per link, not once per
+  subscription write (commit `b5e5a49`). In plain language: when a
+  computer connects over Bluetooth Low Energy (BLE), it "subscribes" to
+  each report channel (pointer, buttons, wheel, keyboard, media) by
+  writing one small enable switch per channel — four or five writes per
+  connection — and the Bluetooth library fires the sketch's "opened"
+  callback after EACH write. The connect drain (battery refreshed to
+  100 % + the one neutral report that wipes the host's stale button
+  state) is a once-per-link action (specs/ble_hid.md §6 "once", §8), but
+  unlatched it ran after every write: hardware session 5's btmon capture
+  showed ONE link producing four battery notifications and four
+  neutral-report pairs, with the health line counting `ble conn=5
+  disc=0` for a single link (the same mechanism that produced sessions
+  2 and 4's "five connects, zero drops" — F4, closed EXPLAINED).
+  - The fix: a per-link latch `ble_connect_drain_latched` (volatile —
+    the stack's callback context writes it): `on_ble_opened` arms the
+    drain only on the link's FIRST opened event (guard → set → arm);
+    `on_ble_closed` clears the latch — the closed event precedes any
+    later link by definition, so the next connection always arms its own
+    drain; `loop()` never touches the latch (a loop-side clear between
+    two drains would reopen the storm).
+  - Effect: the battery/resync work runs once per link and the health
+    line's `ble conn=` counts real links — the number P4.3's life-cycle
+    probe reads. Hardware expectation after the next reflash: exactly
+    ONE battery notification + ONE neutral-report pair per connection
+    in btmon, `ble conn=` incrementing by one per link (with the
+    standing caveat: re-pair on the laptop after a reflash).
+  - Specs: no deviation — the spec's "once" was already correct and the
+    code was the wrong side; `ble_hid.md` §6 gained the P3.27
+    implementation note recording the latch and the on-air evidence.
+  - Test-first discipline held: 3 new source pins in
+    `tests/test_firmware_sketch.py` (the guard/set/arm order in
+    `on_ble_opened`, the single set/clear sites with loop() excluded,
+    the volatile declaration + the WHY/evidence comment) FAILED against
+    the unlatched sketch, pass now. 134 pytest tests; `run_tests.sh`
+    green 4/4; the sketch compiles at 22 % flash / 34 % RAM (unchanged).
+- P3.26 — the boot gate can never make the device invisible (commit
+  `548e63b`): a failed sensor configuration is EVIDENCE and a RETRY,
+  never a boot denial. In plain language: the controller used to refuse
+  to start its Bluetooth radio until the gesture sensor acknowledged
+  all four start-up settings — on a cold boot where the sensor missed
+  one (hardware session 5's F12 captures: cmd_index=0 AND cmd_index=1
+  on separate boots, the starving supply's doing), it printed an error
+  line forever and stayed invisible to every host, which is why "power
+  cycling does not work" was first misread as a pairing failure. The
+  three parts of the item, as landed:
+  - **Retry the whole sequence, forever, loudly.** `setup()` runs ONE
+    bounded whole-sequence attempt (the healthy path keeps the familiar
+    boot order, `SKYSTATE sensor_ok` before `hid_started`); a failure
+    prints `SKYSTATE sensor_config_retry attempt=N cmd_index=K
+    elapsed_ms=T` and boot CONTINUES. `loop()`'s
+    `sensor_config_retry_tick()` reruns the WHOLE four-command sequence
+    (never resumes from the failed command — F12's per-command margin
+    makes a part-way stop a half-configured sensor) every
+    `SENSOR_CONFIG_RETRY_INTERVAL_MS` = 200 ms until it completes;
+    success prints `SKYSTATE sensor_ok attempts=N took_ms=T` (the
+    probe's token survives, now with the recovery instrument F12 asked
+    for). Design decision recorded: NO reset pulse between retry
+    attempts — a mid-retry reset would add 600 ms per attempt and the
+    transfer-line discipline (P3.23) plus the item's own reset-timing
+    part already cover the recovery paths a reset would address; a
+    sensor wedged beyond that needs a human power cycle, and the
+    attempts-climbing evidence names it.
+  - **Reference reset timing.** `arduino/Skywriter/skywriter.cpp`
+    `begin()` now holds the reset line LOW 100 ms and gives the sensor
+    500 ms to settle after release — the Python driver's `reset()`
+    numbers, whose comment cites the datasheet's 200 ms boot delay;
+    the old 10 ms hold / 50 ms settle were both under that figure
+    (the timing lives in the shared library, which is what the sketch's
+    bring-up calls).
+  - **The radio starts regardless; the health line carries the
+    outcome.** `setup()` proceeds to the Bluetooth bring-up whatever
+    the attempt did; `print_health_status()` gained `sensor_cfg=0|1`
+    and `cfg_attempts=N` right after uptime. While unconfigured,
+    `Skywriter.poll()` stays off (decision recorded: a poll could steal
+    the System_Status acknowledgment frame a waiting command is parked
+    on — both read the same sensor buffer over I2C — and an
+    unconfigured sensor's padding reads would pollute the frame
+    counters); the BLE life-cycle drains and the health line keep
+    running, so the device is UP but DEAF, visible on the health line.
+  - Specs: `ble_hid.md` §6 Boot row gained the P3.26 implementation
+    note (bounded step, never a gate; the evidence-line formats; the
+    polling rule) — no deviation row, the spec and code were aligned in
+    the same change.
+  - Test-first discipline held: 7 new/updated source pins in
+    `tests/test_firmware_sketch.py` FAILED against the old sketch (the
+    deny-line pin, the deny-loop absence, the retry shape, the per-
+    attempt evidence, the success line fields, the health-line fields,
+    the poll gate), and the new behavioural test
+    `tests/test_driver_reset_timing.py` FAILED with "delays recorded:
+    [10, 50]" — the real driver's `begin()` compiled for the host
+    behind the shims (which now record `delay()` calls in order, kind 2
+    in the `PinAction` log; new host program
+    `tests/cpp/host_reset_timing_main.cpp`), asserting the exact
+    reset-LOW → 100 ms → reset-HIGH → 500 ms sequence. Green after:
+    131 pytest tests; `bash run_tests.sh` 4/4; the sketch compiles at
+    22 % flash / 34 % RAM (unchanged).
+  - Environment note for future iterations: this container instance
+    again had no host C++ compiler (`g++`/`zig` absent) — the
+    documented fallback was installed with
+    `pip install --user --break-system-packages ziglang` (the same
+    step P3.1's environment note and the 2026-11-19 iteration needed;
+    it is container-local state, not repo state).
+- P4.0a — CLOSED (2026-11-24; no code change — resolved on the bench):
+  the "no input reaches the laptop" gate is RESOLVED — the
+  sensor-side fault was PHYSICAL, found and fixed. In plain language:
+  the wire feeding 3.3 V from the Pico to the sensor's circuit board
+  was partly broken inside its insulation — it read a healthy 3.3 V
+  when nothing drew current, but any real load collapsed it (a 330 Ω
+  test load dragged it to 0 V), so the gesture sensor browned out at
+  ~1.9 V and never streamed. Replaced with stranded-core wire; the
+  sensor now streams on Pico power alone.
+  - The diagnostic march that got there (full evidence:
+    `HW_REPORT.md` round 5, F8–F16): P3.22's health counters ruled
+    out the silent-stall and float faults (H1/H2 closed by P3.23,
+    commit `1c8bbb2`) and showed `other=100 %` from the first poll;
+    H7 (the 132-byte over-read desynchronising framing) was REFUTED
+    by P3.24's snapshot — reads complete with all-zero content:
+    "padding on empty reads", a sensor with nothing queued (P3.25's
+    sized reads stay as correct read hygiene, commit `2267497`);
+    F13's multimeter pass measured the starvation (VCC-to-GND
+    1.871 V, VCC-to-Pico-3V3OUT −1.463 V — the Pico's own pin
+    healthy at ~3.33 V under load); F14's pin survey matched the
+    brown-out picture and verified the pull-ups against the
+    datasheet (10 kΩ TS/MCLR exact, 4.7 kΩ SDA/SCL compliant at our
+    100 kHz bus — exonerated as any current drain by three
+    independent proofs); F15's bench-supply experiment (supply on the
+    veroboard rails: works; off: starves again at the same fixed
+    point, no touching) exonerated the Pico's regulator and
+    re-localised the drop upstream of the header; F16 is the wire
+    break itself, its no-load/full-voltage + any-load/collapse test,
+    the stranded-wire fix, and the post-fix capture.
+  - Post-fix evidence (2026-11-24 health capture, Pico power alone):
+    `ts_low=0.00 %`, `short_reads=0`, `frames sensor` climbing
+    (229 → 427 over 32 s while gesturing), events pos/touch/gest
+    counting, HID (Human Interface Device) button/wheel/key/media
+    reports all climbing, `dropped=0`, `ble conn=5 disc=0`, and the
+    transfer accounting exact (`ts_low 244 = frames sensor 229 +
+    other 15`) — every data-ready pulse became exactly one dispatched
+    frame. The `other` trickle (~0.2/s, all-zero reads) is noise.
+  - Riding along: **AC-BLE-06 is an OFFICIAL PASS** (2026-11-23 btmon
+    after the laptop's Bluetooth off/on: `LE Start Encryption` with
+    the stored key, `Encryption Change: Enabled with AES-CCM`, no SMP
+    Pairing Request) — see P4.3's update.
+  - Corrections recorded at closure: the Skywriter is the 6-pin
+    version (the withdrawn "second 3V3 position" advice never
+    applied), and the 2026-11-19 lean toward the pin-header contact
+    was wrong — the fault was in the Pico→veroboard feed wire.
+  - Unblocked: P4.0 — the gesture acceptance run (pointer, taps,
+    AirWheel, flicks, with the laptop-side evtest/hid-recorder
+    capture). The counters show every channel alive; the run must
+    confirm pointer reports on a MOVING hover (today: pos=83 events,
+    `hid pointer=0` — a still hand) and exercise AirWheel
+    (`events wheel=0` so far; the wheel reports seen come from the §6
+    touch-hold auto-scroll rows).
 - P3.25 — the Arduino driver reads the sensor the Python way: exactly 26
   bytes first, longer messages by their own Size field (commit `2267497`)
   — the H7 fix, hardware report session-4's failure F7. In plain

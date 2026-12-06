@@ -117,9 +117,211 @@ Device identity:
 | State | Behaviour |
 |---|---|
 | Boot | Initialize sensor stack first, then BLE; start advertising. |
+
+Implementation note (P3.26, 2026-11-25): "initialize the sensor stack
+first" is a bounded step, never a gate — the sensor configuration sends
+its commands once in `setup()` and, if an acknowledgment is missed,
+retries the WHOLE sequence from `loop()` forever while the radio and the
+Bluetooth life cycle run regardless. The old permanent boot deny (the
+radio never starting until the sensor acknowledged every command) made
+the whole device invisible on the cold boots of hardware session 5
+(findings F12/F13, recorded in `fix_plan.md`) and is forbidden by this
+note. Every
+failed attempt prints its own serial evidence line
+(`SKYSTATE sensor_config_retry attempt= cmd_index= elapsed_ms=`), the
+success line names the attempts and duration (`SKYSTATE sensor_ok
+attempts= took_ms=`), and the health line carries the outcome
+(`sensor_cfg=`, `cfg_attempts=`). Sensor polling starts only once the
+configuration completes, so a poll cannot steal an acknowledgment frame
+a waiting command is parked on.
 | Connected | Send Input Reports only while the host has enabled them. |
 | Link loss | Return to advertising within 5 s (`AC-BLE-05`). Report state to the serial console (`hw/serial_probe.py` asserts on these lines). |
 | Unconnected | Sensor events are **dropped**, not queued — HID describes current state, and stale reports replayed on reconnect would be wrong. On (re)connect, send the neutral report (no buttons, zero deltas) once to resync host state (`AC-BLE-07`). |
+
+Implementation note (P3.27, 2026-11-25): the Bluetooth stack fires the
+wrapper's "opened" callback once per notification-enable write — the host
+writes one enable switch per report channel, four to five per connection —
+not once per link. The connect drain of the rows above (the battery
+refresh, the neutral resync report — "once" per (re)connect, §8) is
+therefore **latched per link** in the firmware: the latch is set on the
+first opened event of a link and cleared on the closed event, so one link
+drains exactly once and the health line's `ble conn=` counts real links.
+Hardware session 5's btmon capture recorded the unlatched shape this note
+forbids: one link, four battery notifications, four neutral-report pairs,
+`conn=5 disc=0`.
+
+Implementation note (P3.28, 2026-11-25): the Link-loss row's console
+evidence names its cause — the `SKYSTATE ble_dropped` line carries the
+HCI (Host Controller Interface, the radio-level event channel)
+disconnection reason code the radio itself reported (`reason=0xNN` plus a
+human-readable name, e.g. 0x06 key_missing = a stale pairing after a
+reflash orphaned the bond, 0x08 connection_timeout = the supervision
+watchdog, 0x13 remote_user_terminated = the host ended the link, 0x16
+local_host_terminated = this side ended it). The sketch's own BTstack HCI
+event handler decodes the Disconnection Complete event and stores the
+code (volatile, latest-wins, never reset — the twin of P3.24's
+unknown-frame snapshot); loop()'s disconnect drain prints it. If no such
+event was ever seen the line prints `reason=none` instead of a fake 0x00.
+Hardware session 5's post-reflash bounce was root-caused host-side before
+its reason code was ever captured; this note makes every future link loss
+self-naming from the device side.
+
+Implementation note (P3.29, 2026-11-25): the console evidence gained a
+per-event trace and the sensor's own health bits. The `SKYTRACE` lines
+(one compact line per dispatched sensor event — kind, touch code /
+zone / family, position values, gesture code / class / edge, wheel
+degrees, plus the AirWheel validity flag + raw free-running counter and
+the RAW SystemInfo byte of the frame the event came from, with its two
+health bits decoded: `noise=` = bit 4 EnvironmentalNoise, `clip=` = bit 5
+Clipping, neither driver surfacing these before P3.29) are
+compile-time gated, OFF by default because the 200 Hz position path
+would flood the serial port at full rate. Enable them for an
+acceptance-run build with `SKYWRITER_EVENT_TRACE=1 ./pico-arduino/flash.sh …`
+(flash.sh forwards the switch as a `-D` compiler definition via
+`--build-property`; the property slot was corrected to
+`compiler.cpp.extra_flags` by the P3.31 note below — `build.extra_flags`
+is the board's own flag slot and must never be overridden), and
+position lines are
+rate-limited to one per 50 ms even when enabled (touch / gesture / wheel
+events are rare and print every one). The always-on health line now also
+carries `sysinfo=0xNN noise= clip=` — the latest sensor-data frame's
+SystemInfo byte and its two health bits — so the sensor's own health
+report is visible in every build (P4.0's hover-deafness hypothesis (g)).
+The Raspberry Pi Python driver surfaces the same byte for the sensor's
+native-platform cross-check (P3.30, 2026-11-25): every decoded
+sensor-data frame records the raw SystemInfo byte as the
+`skywriter.sysinfo` module state (the twin of the Arduino driver's
+`last_sysinfo`, set on every frame before the validity branches), so a
+registered handler — or the cross-check session — reads the health bits
+alongside the event arguments with no new hardware access.
+
+Implementation note (P3.31, 2026-11-26): the fourth bring-up command's
+label is corrected and its payload is now experiment-selectable. The
+datasheet's bit semantics for dspCalOpMode (Interface.pdf §4.4.5.3,
+runtime parameter ID 0x80) are INVERTED from the comment both drivers
+carried: a bit CLEARED (0) in Argument0 ENABLES its auto-calibration
+feature, a bit SET (1) DISABLES it, and Argument1 is the mask of the
+Argument0 bits to apply — so the legacy payload (Argument0 = 0x00, mask
+0x1F) actually ENABLES all five masked features (start-up,
+gesture-triggered, negative, idle and invalidity-value calibration; the
+AFA bit 5 sits outside the mask and keeps the chip default), and
+auto-calibration has been fully ON in every build so far. The comment
+correction is comments-only (both drivers keep sending the legacy bytes
+by default); the genuine disable is a compile-time EXPERIMENT variant of
+the firmware, OFF by default: `SKYWRITER_CAL_DISABLE=1` sends
+Argument0 = 0x1F / mask = 0x1F (all five masked features off — the
+vendor's own Appendix A "Disable" example also clears bit 5/AFA as
+0x3F/0x3F; the experiment deliberately changes only the five bits the
+legacy command already masked) and `SKYWRITER_CAL_DISABLE_IDLE=1` sends
+Argument0 bit 3 / mask bit 3 (idle calibration only, the fallback if the
+full disable misbehaves). flash.sh forwards either knob and they combine
+with the acceptance trace switch
+(`SKYWRITER_EVENT_TRACE=1 SKYWRITER_CAL_DISABLE=1 ./pico-arduino/flash.sh …`)
+— all requested `-D` definitions fold into ONE space-separated
+`compiler.cpp.extra_flags` value, because repeated same-key
+`--build-property` values are last-one-wins in arduino-cli, and because
+`build.extra_flags` is the BOARD'S OWN flag slot (boards.txt gives the
+Pico W `-DPICO_CYW43_SUPPORTED=1` through it): overriding that slot —
+the mechanism P3.29 originally used — compiles the core WITHOUT the
+WiFi/Bluetooth driver while arduino-cli caches the broken core archive
+per FQBN, after which every build of that FQBN fails with
+`undefined reference to init_cyw43_wifi` until the core cache entry is
+deleted (verified 2026-11-26 in a fresh container; the host had survived
+it latently because its core cache had been built by a property-free
+build first). The serial console names the active variant as
+`cal=` on both the `SKYSTATE sensor_ok` boot line and the repeating
+health line (`legacy_all_enabled` / `disable_all` / `disable_idle`), so
+a capture can never mistake the experiment build for the default —
+hardware session 6 (findings F19/F23) found the sensor's Clipping health
+bit set from the FIRST data frame of every fresh boot while supply,
+mounting and baseline drift are eliminated, which leaves the
+auto-calibration suite (idle calibration continuously re-adjusting the
+electrode baselines) as the one untested vendor mechanism that can rail
+the receiver. Hardware judgement for the experiment (next reflash,
+forget + re-pair on the host first): PASS = the health line's `clip=`
+clears and hover produces position frames; FAIL = `clip=1` still set,
+which leaves the damaged-board hypothesis (the blocked Raspberry Pi
+cross-check, F24).
+
+Implementation note (P3.32, 2026-11-28): hardware round 7 (findings
+F25–F28) ran the first two rungs on the bench and BOTH FAILED their
+criteria — with `cal=disable_all` confirmed running, the fresh boot's
+FIRST data frame still reported `sysinfo=0xA0 clip=1`, and the slow
+palm descent's 41 frames (touch/gesture only, position still zero)
+carried `clip=1` too; `cal=disable_idle` showed the same first-frame
+verdict (its own hover produced zero frames — one trial, but the boot
+frame decides the FAIL either way). Auto-calibration — any single
+masked feature or the whole suite — is ELIMINATED as the cause of the
+boot-time receiver saturation: the Clipping bit is present before any
+calibration feature could run. The ladder therefore gained its third
+rung as part of the experiment set: `SKYWRITER_CAL_DISABLE_AFA=1`
+sends the vendor's own canonical disable (Argument0 = 0x3F, mask =
+0x3F — six bits: the five masked features plus bit 5, calibration
+triggered by AFA, the adaptive filter; the vendor's Appendix A
+"Disable" fixed command), named `cal=disable_afa` on the serial lines
+and ignored when a lower-rung knob is set. PASS/FAIL unchanged (PASS =
+a live frame shows `clip=0` and position events appear, monitor
+attached BEFORE the palm descent so the per-frame evidence is
+captured); if this rung also fails, the code-side ladder is EXHAUSTED
+and the remaining hypotheses are the damaged board and the blocked
+Raspberry Pi cross-check (F24).
+
+Implementation note (P3.33, 2026-11-30): hardware rounds 8–9 (findings
+F29–F33) failed the vendor-canonical rung too, and eliminated the
+power rail with a clean bench supply — seventeen boots without one
+healthy `sysinfo=0x80`, the touch channel proven healthy on all five
+electrodes, so the fault is confined to the position channel and the
+Clipping bit. The one remaining code-side lever is the sensor's
+receive level, and its parameter IDs were EXTRACTED from the vendor's
+public interface guide before any payload was written (DS40001718E
+§4.4.3, the public copy — the repo's own Interface.pdf is
+DRM-encrypted): five per-electrode SIGNAL-MATCHING parameters
+`afeRxAtt_S/W/N/E/C`, runtime parameter IDs 0x50..0x54, one 8-bit
+value each ("used to adjust the Rx signal level at the sampling
+point"; Argument1 not used). Two honest gaps recorded with them: NO
+separate "gain" runtime parameter exists in the public message
+reference — the signal-matching value IS the receive-level knob the
+message interface exposes (the chip datasheet §4.4 cross-checks the
+chain: signal matching → programmable gain amplifier → dedicated ADC)
+— and NO factory default values are documented anywhere public (the
+Appendix A worked examples S=0x98 W=0x96 N=0x98 E=0x91 C=0xD9 are
+explicitly "just examples" of another electrode design), so the
+experiment MEASURES this board's current values first: Request_Message
+(0x06, MessageID 0xA2, Param = the RTP ID — Table A-1's fixed
+AFERXATT_* read commands) answered by a Set_Runtime_Parameter frame
+carrying the current value, printed as the `SKYSTATE afe_rxatt s=..
+w=.. n=.. e=.. c=..` baseline line (a silent sensor prints `none` —
+evidence, never a configuration failure). The write side is the
+compile-time knob `SKYWRITER_AFE_RXATT=<0..255>` (flash.sh validates
+the decimal range and forwards it inside the ONE folded
+`compiler.cpp.extra_flags` value; default -1 = OFF, and the default
+build sends NO AFE command at all): after the four standard commands,
+five Set_Runtime_Parameter writes apply the value to ALL FIVE
+electrodes through the standard System_Status-acked sender (a failed
+write fails the attempt with the extended cmd_index 4..8 and the
+P3.26 whole-sequence retry covers it). Runtime-only on purpose: the
+Make Persistent command (0xFF00, "Store RTPs for AFE") is documented
+by the vendor and PROHIBITED — a power cycle restores the stored
+values. The serial evidence names the rung on both the `sensor_ok`
+boot line and the health line (`afe=factory` / `afe=rxatt0xNN`), and
+the knob is independent of the calibration variants (composes with
+whichever `cal=` rung the round chooses). Direction honesty: the
+parameter NAME says attenuation (higher value = more attenuation =
+lower level — the direction that relieves clipping) but neither public
+document states the transfer function, so the "gain ladder" resolves
+to the documented 8-bit range itself and the hardware loop walks it
+VALUE by value off one build, with the health line's `clip=` bit as
+the instrument. Hardware judgement (next round; re-pair after the
+reflash): flash
+`SKYWRITER_EVENT_TRACE=1 SKYWRITER_AFE_RXATT=<n> ./pico-arduino/flash.sh
+pico-arduino/SkywriterController`, read the `afe_rxatt` baseline line,
+then palm-hover — PASS = a live frame shows `clip=0` AND position
+events appear (`events pos` + `hid pointer` climbing together); FAIL =
+`clip=1` still set → step the value and re-judge, over MULTIPLE boots
+(the 2026-11-24 working window means a marginal fault can pass on some
+boots). The Raspberry Pi cross-check (F24/H4) runs in parallel — its
+instrument is `examples/sysinfo_test.py`, which prints the same health
+byte per event on the sensor's native platform.
 
 ## 7. Performance
 
